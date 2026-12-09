@@ -18,6 +18,14 @@ const STATUS_COLORS = {
 
 const APP_URL = window.location.origin
 
+const EDIT_FIELDS = [
+  ['fullName', 'Full name'],
+  ['email',    'Email (this is their login)'],
+  ['phone',    'Phone'],
+  ['pgName',   'PG name'],
+  ['address',  'Address'],
+]
+
 export default function SuperAdminDashboard() {
   const { profile, signOut } = useAuth()
 
@@ -28,16 +36,17 @@ export default function SuperAdminDashboard() {
   const [editOwner, setEditOwner]       = useState(null)
   const [msg, setMsg]                   = useState('')
   const [credentials, setCredentials]   = useState(null)
+  const [editDetails, setEditDetails]   = useState(null)
 
   // Add owner form
-  const [fName, setFName]       = useState('')
-  const [fEmail, setFEmail]     = useState('')
-  const [fPhone, setFPhone]     = useState('')
-  const [fPlan, setFPlan]       = useState('basic')
-  const [fPGName, setFPGName]   = useState('')
-  const [fAddress, setFAddress] = useState('')
+  const [fName, setFName]             = useState('')
+  const [fEmail, setFEmail]           = useState('')
+  const [fPhone, setFPhone]           = useState('')
+  const [fPlan, setFPlan]             = useState('basic')
+  const [fPGName, setFPGName]         = useState('')
+  const [fAddress, setFAddress]       = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
-  const [saving, setSaving]     = useState(false)
+  const [saving, setSaving]           = useState(false)
 
   useEffect(() => { loadOwners() }, [])
 
@@ -55,7 +64,7 @@ export default function SuperAdminDashboard() {
     const enriched = await Promise.all(ownerProfiles.map(async owner => {
       const { data: properties } = await supabase
         .from('pg_properties')
-        .select('id, name, is_active')
+        .select('id, name, address, is_active')
         .eq('owner_id', owner.id)
 
       const propertyIds = (properties || []).map(p => p.id)
@@ -139,6 +148,51 @@ export default function SuperAdminDashboard() {
     } finally {
       setSaving(false)
     }
+  }
+
+  function openEditDetails(owner) {
+    const pg = owner.properties?.[0] || {}
+    setEditDetails({
+      owner,
+      propertyId: pg.id || null,
+      form: {
+        fullName: owner.full_name || '',
+        email:    owner.email || '',
+        phone:    owner.phone || '',
+        pgName:   pg.name || '',
+        address:  pg.address || '',
+      },
+      errors: {},
+      serverError: '',
+      saving: false,
+    })
+  }
+
+  async function saveEditDetails(e) {
+    e.preventDefault()
+    const { owner, propertyId, form } = editDetails
+
+    const errs = validateOwner({ ...form, plan: owner.subscription_plan })
+    if (Object.keys(errs).length > 0) {
+      setEditDetails(d => ({ ...d, errors: errs, serverError: '' }))
+      return
+    }
+
+    setEditDetails(d => ({ ...d, saving: true, errors: {}, serverError: '' }))
+
+    const { data, error } = await supabase.functions.invoke('update-owner', {
+      body: { ownerId: owner.id, propertyId, ...form },
+    })
+
+    if (error || data?.error) {
+      const serverError = await getFunctionError(error, data)
+      setEditDetails(d => ({ ...d, saving: false, errors: data?.errors || {}, serverError }))
+      return
+    }
+
+    setEditDetails(null)
+    showMsg(`✓ ${form.fullName} updated`)
+    loadOwners()
   }
 
   async function deleteOwner(owner) {
@@ -317,6 +371,9 @@ export default function SuperAdminDashboard() {
                         <button onClick={() => toggleStatus(owner)}
                           style={{ ...styles.actionBtn, ...(owner.subscription_status === 'active' ? styles.deactivateBtn : styles.activateBtn) }}>
                           {owner.subscription_status === 'active' ? '⏸ Deactivate' : '▶ Activate'}
+                        </button>
+                        <button onClick={() => openEditDetails(owner)} style={styles.actionBtn}>
+                          📝 Edit details
                         </button>
                         <button onClick={() => setEditOwner(isEdit ? null : owner.id)} style={styles.actionBtn}>
                           ✏️ Edit plan
@@ -520,6 +577,32 @@ export default function SuperAdminDashboard() {
                   style={styles.secondaryBtn}>Cancel</button>
                 <button type="submit" style={styles.primaryBtn} disabled={saving}>
                   {saving ? 'Creating…' : 'Create owner'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit details modal */}
+      {editDetails && (
+        <div style={styles.overlay} onClick={() => setEditDetails(null)}>
+          <div style={styles.modal} onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0 }}>Edit owner details</h3>
+            <form onSubmit={saveEditDetails} style={{ display: 'flex', flexDirection: 'column', gap: 10 }} noValidate>
+              {EDIT_FIELDS.map(([key, label]) => (
+                <div key={key}>
+                  <label style={styles.label}>{label}</label>
+                  <input style={styles.input} value={editDetails.form[key]}
+                    onChange={e => setEditDetails(d => ({ ...d, form: { ...d.form, [key]: e.target.value } }))} />
+                  {editDetails.errors[key] && <p style={styles.fieldError}>{editDetails.errors[key]}</p>}
+                </div>
+              ))}
+              {editDetails.serverError && <p style={styles.fieldError}>{editDetails.serverError}</p>}
+              <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                <button type="button" onClick={() => setEditDetails(null)} style={styles.secondaryBtn}>Cancel</button>
+                <button type="submit" style={styles.primaryBtn} disabled={editDetails.saving}>
+                  {editDetails.saving ? 'Saving…' : 'Save changes'}
                 </button>
               </div>
             </form>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import PaymentsManager from '../components/PaymentsManager'
+import { validateOwner, getFunctionError } from '../lib/validateOwner'
 
 const PLANS = [
   { key: 'basic',    label: 'Basic',    price: 499,  rooms: 20 },
@@ -15,30 +16,34 @@ const STATUS_COLORS = {
   trial:    { bg: '#FAEEDA', color: '#854F0B' },
 }
 
+const APP_URL = window.location.origin
+
 export default function SuperAdminDashboard() {
   const { profile, signOut } = useAuth()
-  const [owners, setOwners]       = useState([])
-  const [loading, setLoading]     = useState(true)
-  const [activeTab, setActiveTab] = useState('owners')
+
+  const [owners, setOwners]             = useState([])
+  const [loading, setLoading]           = useState(true)
+  const [activeTab, setActiveTab]       = useState('owners')
   const [showAddOwner, setShowAddOwner] = useState(false)
-  const [editOwner, setEditOwner] = useState(null)
-  const [msg, setMsg]             = useState('')
+  const [editOwner, setEditOwner]       = useState(null)
+  const [msg, setMsg]                   = useState('')
+  const [credentials, setCredentials]   = useState(null)
 
   // Add owner form
-  const [fName,    setFName]    = useState('')
-  const [fEmail,   setFEmail]   = useState('')
-  const [fPhone,   setFPhone]   = useState('')
-  const [fPlan,    setFPlan]    = useState('basic')
-  const [fPGName,  setFPGName]  = useState('')
+  const [fName, setFName]       = useState('')
+  const [fEmail, setFEmail]     = useState('')
+  const [fPhone, setFPhone]     = useState('')
+  const [fPlan, setFPlan]       = useState('basic')
+  const [fPGName, setFPGName]   = useState('')
   const [fAddress, setFAddress] = useState('')
-  const [saving,   setSaving]   = useState(false)
+  const [fieldErrors, setFieldErrors] = useState({})
+  const [saving, setSaving]     = useState(false)
 
   useEffect(() => { loadOwners() }, [])
 
   async function loadOwners() {
     setLoading(true)
 
-    // Get all owner profiles
     const { data: ownerProfiles } = await supabase
       .from('profiles')
       .select('*')
@@ -47,7 +52,6 @@ export default function SuperAdminDashboard() {
 
     if (!ownerProfiles) { setLoading(false); return }
 
-    // For each owner, get their properties and tenant counts
     const enriched = await Promise.all(ownerProfiles.map(async owner => {
       const { data: properties } = await supabase
         .from('pg_properties')
@@ -56,7 +60,7 @@ export default function SuperAdminDashboard() {
 
       const propertyIds = (properties || []).map(p => p.id)
       let tenantCount = 0
-      let roomCount   = 0
+      let roomCount = 0
 
       if (propertyIds.length > 0) {
         const { count: tc } = await supabase
@@ -81,31 +85,75 @@ export default function SuperAdminDashboard() {
     setLoading(false)
   }
 
-  function showMsg(text) { setMsg(text); setTimeout(() => setMsg(''), 3000) }
+  function showMsg(text) {
+    setMsg(text)
+    setTimeout(() => setMsg(''), 3000)
+  }
 
-  const [credentials, setCredentials] = useState(null) // { email, password, pgName }
+  function resetAddForm() {
+    setFName(''); setFEmail(''); setFPhone('')
+    setFPlan('basic'); setFPGName(''); setFAddress('')
+    setFieldErrors({})
+  }
 
   async function handleAddOwner(e) {
     e.preventDefault()
-    setSaving(true)
     setMsg('')
 
+    const errs = validateOwner({
+      fullName: fName, email: fEmail, phone: fPhone,
+      plan: fPlan, pgName: fPGName,
+    })
+    setFieldErrors(errs)
+    if (Object.keys(errs).length > 0) return
+
+    setSaving(true)
     try {
       const { data, error } = await supabase.functions.invoke('create-owner', {
-        body: { email: fEmail, fullName: fName, phone: fPhone || null, plan: fPlan, pgName: fPGName, address: fAddress }
+        body: {
+          email: fEmail.trim(),
+          fullName: fName.trim(),
+          phone: fPhone.replace(/\D/g, ''),
+          plan: fPlan,
+          pgName: fPGName.trim(),
+          address: fAddress.trim(),
+        },
       })
 
-      if (error) { showMsg(`❌ ${error.message}`); setSaving(false); return }
-      if (data?.error) { showMsg(`❌ ${data.error}`); setSaving(false); return }
+      if (error || data?.error) {
+        setMsg(`❌ ${await getFunctionError(error, data)}`)
+        return
+      }
 
-      setFName(''); setFEmail(''); setFPhone(''); setFPlan('basic'); setFPGName(''); setFAddress('')
+      setCredentials({
+        email: fEmail.trim(),
+        password: data.tempPassword,
+        pgName: fPGName.trim(),
+        name: fName.trim(),
+      })
+      resetAddForm()
       setShowAddOwner(false)
-      setCredentials({ email: fEmail, password: data.tempPassword, pgName: fPGName, name: fName })
       loadOwners()
     } catch (err) {
-      showMsg(`❌ ${err.message}`)
+      setMsg(`❌ ${err.message}`)
+    } finally {
+      setSaving(false)
     }
-    setSaving(false)
+  }
+
+  async function deleteOwner(owner) {
+    if (!confirm(`Delete ${owner.full_name} and their PG? This cannot be undone.`)) return
+
+    const { data, error } = await supabase.functions.invoke('delete-owner', {
+      body: { ownerId: owner.id },
+    })
+
+    if (error || data?.error) {
+      alert(await getFunctionError(error, data))
+      return
+    }
+    showMsg(`✓ ${owner.full_name} deleted`)
+    loadOwners()
   }
 
   async function toggleStatus(owner) {
@@ -117,11 +165,11 @@ export default function SuperAdminDashboard() {
     loadOwners()
   }
 
-  async function updatePlan(owner, plan) {
-    const p = PLANS.find(x => x.key === plan)
+  async function updatePlan(owner, planKey) {
+    const p = PLANS.find(x => x.key === planKey)
     await supabase.from('profiles').update({
-      subscription_plan: plan,
-      max_rooms:         p.rooms,
+      subscription_plan: planKey,
+      max_rooms: p.rooms,
     }).eq('id', owner.id)
     setEditOwner(null)
     showMsg(`✓ ${owner.full_name} plan updated to ${p.label}`)
@@ -130,24 +178,33 @@ export default function SuperAdminDashboard() {
 
   async function updateSubEnd(owner, date) {
     await supabase.from('profiles').update({ subscription_end: date }).eq('id', owner.id)
-    showMsg(`✓ Subscription end date updated`)
+    showMsg('✓ Subscription end date updated')
     loadOwners()
   }
 
-  // Helper — effective price for an owner (custom overrides plan default)
+  async function updateCustomPrice(owner, rawValue) {
+    const val = rawValue === '' ? null : parseInt(rawValue, 10)
+    await supabase.from('profiles').update({ custom_price: val }).eq('id', owner.id)
+    showMsg(val != null ? `✓ Custom price set to ₹${val}/mo` : '✓ Custom price cleared')
+    loadOwners()
+  }
+
   function effectivePrice(owner) {
     if (owner.custom_price != null) return owner.custom_price
     return PLANS.find(p => p.key === owner.subscription_plan)?.price || 499
   }
 
-  // Summary stats
-  const totalOwners    = owners.length
-  const activeOwners   = owners.filter(o => o.subscription_status === 'active').length
-  const totalRevenue   = owners
+  const totalOwners  = owners.length
+  const activeOwners = owners.filter(o => o.subscription_status === 'active').length
+  const totalRevenue = owners
     .filter(o => o.subscription_status === 'active')
     .reduce((s, o) => s + effectivePrice(o), 0)
-  const totalTenants   = owners.reduce((s, o) => s + o.tenantCount, 0)
-  const totalPGs       = owners.reduce((s, o) => s + o.properties.length, 0)
+  const totalTenants = owners.reduce((s, o) => s + o.tenantCount, 0)
+  const totalPGs     = owners.reduce((s, o) => s + o.properties.length, 0)
+
+  const fieldErr = key => fieldErrors[key]
+    ? <p style={styles.fieldError}>{fieldErrors[key]}</p>
+    : null
 
   return (
     <div style={styles.page}>
@@ -162,7 +219,7 @@ export default function SuperAdminDashboard() {
         </div>
       </div>
 
-      {/* Stats strip */}
+      {/* Stats */}
       <div style={styles.statsStrip}>
         <div style={styles.statCard}>
           <p style={styles.statLabel}>Total PG owners</p>
@@ -189,7 +246,7 @@ export default function SuperAdminDashboard() {
         </div>
       </div>
 
-      {/* Tab bar */}
+      {/* Tabs */}
       <div style={styles.tabBar}>
         {['owners', 'revenue', 'payments'].map(t => (
           <button key={t} onClick={() => setActiveTab(t)}
@@ -200,16 +257,14 @@ export default function SuperAdminDashboard() {
         <button onClick={() => setShowAddOwner(true)} style={styles.addBtn}>+ Add PG owner</button>
       </div>
 
-      {msg && <div style={styles.msgBar}>{msg}</div>}
+      {msg && !showAddOwner && <div style={styles.msgBar}>{msg}</div>}
 
       <div style={styles.content}>
 
-        {/* ── Payments tab ── */}
-        {activeTab === 'payments' && (
-          <PaymentsManager isSuperAdmin={true} />
-        )}
+        {/* Payments */}
+        {activeTab === 'payments' && <PaymentsManager isSuperAdmin={true} />}
 
-        {/* ── Owners tab ── */}
+        {/* Owners */}
         {activeTab === 'owners' && (
           loading ? <p style={{ color: '#666' }}>Loading...</p> :
           owners.length === 0 ? <p style={{ color: '#666' }}>No PG owners yet. Add your first one!</p> : (
@@ -222,11 +277,13 @@ export default function SuperAdminDashboard() {
                 const expiringSoon = subEnd && (subEnd - new Date()) < 7 * 24 * 60 * 60 * 1000
 
                 return (
-                  <div key={owner.id} style={{ ...styles.ownerCard, ...(owner.subscription_status === 'inactive' ? styles.ownerCardInactive : {}) }}>
+                  <div key={owner.id}
+                    style={{ ...styles.ownerCard, ...(owner.subscription_status === 'inactive' ? styles.ownerCardInactive : {}) }}>
                     <div style={styles.ownerCardTop}>
                       <div style={styles.ownerAvatar}>
                         {owner.full_name?.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()}
                       </div>
+
                       <div style={{ flex: 1 }}>
                         <div style={styles.ownerNameRow}>
                           <span style={styles.ownerName}>{owner.full_name}</span>
@@ -247,18 +304,15 @@ export default function SuperAdminDashboard() {
                           {owner.phone || 'No phone'} · {owner.properties.length} PG{owner.properties.length !== 1 ? 's' : ''} · {owner.roomCount} rooms · {owner.tenantCount} tenants
                         </p>
                         {owner.properties.length > 0 && (
-                          <p style={styles.ownerPGs}>
-                            {owner.properties.map(p => p.name).join(' · ')}
-                          </p>
+                          <p style={styles.ownerPGs}>{owner.properties.map(p => p.name).join(' · ')}</p>
                         )}
                         {owner.subscription_end && (
                           <p style={{ ...styles.ownerSub, color: expiringSoon ? '#854F0B' : '#999' }}>
-                            Subscription ends: {new Date(owner.subscription_end).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                            Subscription ends: {subEnd.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
                           </p>
                         )}
                       </div>
 
-                      {/* Actions */}
                       <div style={styles.ownerActions}>
                         <button onClick={() => toggleStatus(owner)}
                           style={{ ...styles.actionBtn, ...(owner.subscription_status === 'active' ? styles.deactivateBtn : styles.activateBtn) }}>
@@ -267,10 +321,12 @@ export default function SuperAdminDashboard() {
                         <button onClick={() => setEditOwner(isEdit ? null : owner.id)} style={styles.actionBtn}>
                           ✏️ Edit plan
                         </button>
+                        <button onClick={() => deleteOwner(owner)} style={{ ...styles.actionBtn, color: '#D85A30' }}>
+                          🗑 Delete
+                        </button>
                       </div>
                     </div>
 
-                    {/* Edit plan panel */}
                     {isEdit && (
                       <div style={styles.editPanel}>
                         <p style={styles.editPanelTitle}>Edit subscription</p>
@@ -279,40 +335,28 @@ export default function SuperAdminDashboard() {
                             <label style={styles.label}>Plan</label>
                             <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                               {PLANS.map(p => (
-                                <button key={p.key} type="button"
-                                  onClick={() => updatePlan(owner, p.key)}
+                                <button key={p.key} type="button" onClick={() => updatePlan(owner, p.key)}
                                   style={{ ...styles.planBtn, ...(owner.subscription_plan === p.key ? styles.planBtnActive : {}) }}>
                                   {p.label}<br />
-                                  <span style={{ fontSize: 11, fontWeight: 400 }}>₹{p.price}/mo · {p.rooms === 999 ? 'Unlimited' : p.rooms} rooms</span>
+                                  <span style={{ fontSize: 11, fontWeight: 400 }}>
+                                    ₹{p.price}/mo · {p.rooms === 999 ? 'Unlimited' : p.rooms} rooms
+                                  </span>
                                 </button>
                               ))}
                             </div>
                           </div>
+
                           <div style={{ flex: 1 }}>
                             <label style={styles.label}>Custom price (₹/mo)</label>
-                            <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-                              <input type="number" style={{ ...styles.input, flex: 1 }} min="0"
-                                placeholder={`Default: ₹${PLANS.find(p => p.key === owner.subscription_plan)?.price}`}
-                                defaultValue={owner.custom_price || ''}
-                                onBlur={async e => {
-                                  const val = e.target.value === '' ? null : parseInt(e.target.value)
-                                  await supabase.from('profiles').update({ custom_price: val }).eq('id', owner.id)
-                                  showMsg(val != null ? `✓ Custom price set to ₹${val}/mo` : '✓ Custom price cleared — using plan default')
-                                  loadOwners()
-                                }} />
-                              {owner.custom_price != null && (
-                                <button style={{ ...styles.actionBtn, fontSize: 11 }}
-                                  onClick={async () => {
-                                    await supabase.from('profiles').update({ custom_price: null }).eq('id', owner.id)
-                                    showMsg('✓ Custom price cleared')
-                                    loadOwners()
-                                  }}>Clear</button>
-                              )}
-                            </div>
+                            <input type="number" style={{ ...styles.input, marginTop: 4 }} min="0"
+                              placeholder={`Default: ₹${plan.price}`}
+                              defaultValue={owner.custom_price ?? ''}
+                              onBlur={e => updateCustomPrice(owner, e.target.value)} />
                             <p style={{ fontSize: 11, color: '#999', margin: '4px 0 0' }}>
-                              Leave blank to use plan default price
+                              Leave blank to use plan default
                             </p>
                           </div>
+
                           <div style={{ flex: 1 }}>
                             <label style={styles.label}>Subscription end date</label>
                             <input type="date" style={{ ...styles.input, marginTop: 4 }}
@@ -329,7 +373,7 @@ export default function SuperAdminDashboard() {
           )
         )}
 
-        {/* ── Revenue tab ── */}
+        {/* Revenue */}
         {activeTab === 'revenue' && (
           <div>
             <div style={styles.revenueGrid}>
@@ -368,7 +412,6 @@ export default function SuperAdminDashboard() {
               </div>
             </div>
 
-            {/* Per-owner breakdown */}
             <h3 style={{ fontSize: 14, fontWeight: 600, margin: '20px 0 10px' }}>Per-owner breakdown</h3>
             <div style={styles.ownerRevTable}>
               <div style={styles.revTableHeader}>
@@ -380,7 +423,6 @@ export default function SuperAdminDashboard() {
               {owners.map(o => {
                 const plan = PLANS.find(p => p.key === o.subscription_plan) || PLANS[0]
                 const sc   = STATUS_COLORS[o.subscription_status] || STATUS_COLORS.active
-                const price = effectivePrice(o)
                 return (
                   <div key={o.id} style={styles.revTableRow}>
                     <span style={{ flex: 2, fontSize: 14, fontWeight: 500 }}>{o.full_name}</span>
@@ -391,8 +433,9 @@ export default function SuperAdminDashboard() {
                     <span style={{ flex: 1 }}>
                       <span style={{ ...styles.badge, background: sc.bg, color: sc.color }}>{o.subscription_status}</span>
                     </span>
-                    <span style={{ flex: 1, textAlign: 'right', fontSize: 14, fontWeight: 500, color: o.subscription_status === 'active' ? '#27500A' : '#999' }}>
-                      {o.subscription_status === 'active' ? `₹${price}` : '—'}
+                    <span style={{ flex: 1, textAlign: 'right', fontSize: 14, fontWeight: 500,
+                      color: o.subscription_status === 'active' ? '#27500A' : '#999' }}>
+                      {o.subscription_status === 'active' ? `₹${effectivePrice(o)}` : '—'}
                     </span>
                   </div>
                 )
@@ -402,24 +445,33 @@ export default function SuperAdminDashboard() {
         )}
       </div>
 
-      {/* Add Owner Modal */}
+      {/* Add owner modal */}
       {showAddOwner && (
-        <div style={styles.overlay} onClick={() => setShowAddOwner(false)}>
+        <div style={styles.overlay} onClick={() => { setShowAddOwner(false); resetAddForm(); setMsg('') }}>
           <div style={styles.modal} onClick={e => e.stopPropagation()}>
             <h3 style={{ marginTop: 0 }}>Add PG owner</h3>
-            <p style={styles.modalSub}>They'll receive an email invite to set their password and access StayEase.</p>
-            <form onSubmit={handleAddOwner} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <p style={styles.modalSub}>Create the owner account and share the login details with them.</p>
+
+            <form onSubmit={handleAddOwner} style={{ display: 'flex', flexDirection: 'column', gap: 10 }} noValidate>
               <div>
                 <label style={styles.label}>Full name *</label>
-                <input style={styles.input} placeholder="e.g. Ramesh Kumar" value={fName} onChange={e => setFName(e.target.value)} required />
+                <input style={styles.input} placeholder="e.g. Ramesh Kumar"
+                  value={fName} onChange={e => setFName(e.target.value)} />
+                {fieldErr('fullName')}
               </div>
+
               <div>
                 <label style={styles.label}>Email *</label>
-                <input style={styles.input} type="email" placeholder="owner@example.com" value={fEmail} onChange={e => setFEmail(e.target.value)} required />
+                <input style={styles.input} type="email" placeholder="owner@example.com"
+                  value={fEmail} onChange={e => setFEmail(e.target.value)} />
+                {fieldErr('email')}
               </div>
+
               <div>
-                <label style={styles.label}>Phone</label>
-                <input style={styles.input} placeholder="9876543210" value={fPhone} onChange={e => setFPhone(e.target.value)} />
+                <label style={styles.label}>Phone *</label>
+                <input style={styles.input} inputMode="numeric" placeholder="9876543210" maxLength={13}
+                  value={fPhone} onChange={e => setFPhone(e.target.value)} />
+                {fieldErr('phone')}
               </div>
 
               <div style={styles.pgSection}>
@@ -427,14 +479,18 @@ export default function SuperAdminDashboard() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div>
                     <label style={styles.label}>PG name *</label>
-                    <input style={styles.input} placeholder="e.g. Sunrise PG" value={fPGName} onChange={e => setFPGName(e.target.value)} required />
+                    <input style={styles.input} placeholder="e.g. Sunrise PG"
+                      value={fPGName} onChange={e => setFPGName(e.target.value)} />
+                    {fieldErr('pgName')}
                   </div>
                   <div>
                     <label style={styles.label}>Address</label>
-                    <input style={styles.input} placeholder="e.g. Whitefield, Bangalore" value={fAddress} onChange={e => setFAddress(e.target.value)} />
+                    <input style={styles.input} placeholder="e.g. Whitefield, Bengaluru"
+                      value={fAddress} onChange={e => setFAddress(e.target.value)} />
                   </div>
                 </div>
               </div>
+
               <div>
                 <label style={styles.label}>Subscription plan</label>
                 <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
@@ -446,23 +502,31 @@ export default function SuperAdminDashboard() {
                     </button>
                   ))}
                 </div>
+                {fieldErr('plan')}
               </div>
+
               <div style={styles.infoBox}>
                 <p style={{ margin: 0, fontSize: 13, color: '#185FA5' }}>
                   🎁 New owners start with a 30-day trial. You can change their plan anytime.
                 </p>
               </div>
-              {msg && <p style={{ fontSize: 13, color: msg.startsWith('❌') ? '#D85A30' : '#1D9E75', margin: 0, fontWeight: 500 }}>{msg}</p>}
+
+              {msg && msg.startsWith('❌') && (
+                <p style={{ fontSize: 13, color: '#D85A30', margin: 0, fontWeight: 500 }}>{msg}</p>
+              )}
+
               <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-                <button type="button" onClick={() => setShowAddOwner(false)} style={styles.secondaryBtn}>Cancel</button>
+                <button type="button" onClick={() => { setShowAddOwner(false); resetAddForm(); setMsg('') }}
+                  style={styles.secondaryBtn}>Cancel</button>
                 <button type="submit" style={styles.primaryBtn} disabled={saving}>
-                  {saving ? 'Sending invite...' : 'Send invite'}
+                  {saving ? 'Creating…' : 'Create owner'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
       {/* Credentials popup */}
       {credentials && (
         <div style={styles.overlay}>
@@ -472,11 +536,12 @@ export default function SuperAdminDashboard() {
               <h3 style={{ margin: '8px 0 4px' }}>Owner account created!</h3>
               <p style={{ fontSize: 13, color: '#666', margin: 0 }}>{credentials.name} · {credentials.pgName}</p>
             </div>
+
             <div style={styles.credBox}>
               <p style={styles.credTitle}>Login credentials — share with owner</p>
               <div style={styles.credRow}>
                 <span style={styles.credLabel}>App URL</span>
-                <span style={styles.credVal}>window.location.origin</span>
+                <span style={styles.credVal}>{APP_URL}</span>
               </div>
               <div style={styles.credRow}>
                 <span style={styles.credLabel}>Email</span>
@@ -484,17 +549,23 @@ export default function SuperAdminDashboard() {
               </div>
               <div style={styles.credRow}>
                 <span style={styles.credLabel}>Password</span>
-                <span style={{ ...styles.credVal, fontWeight: 700, fontSize: 18, color: '#1D9E75' }}>{credentials.password}</span>
+                <span style={{ ...styles.credVal, fontWeight: 700, fontSize: 18, color: '#1D9E75' }}>
+                  {credentials.password}
+                </span>
               </div>
             </div>
-            <button onClick={() => {
-              const text = `Welcome to StayEase!\n\nYour PG "${credentials.pgName}" is ready.\n\nLogin details:\nURL: window.location.origin\nEmail: ${credentials.email}\nPassword: ${credentials.password}\n\nPlease change your password after first login.`
-              navigator.clipboard.writeText(text)
-            }} style={{ ...styles.primaryBtn, width: '100%', marginBottom: 8 }}>
+
+            <button
+              onClick={() => {
+                const text = `Welcome to StayEase!\n\nYour PG "${credentials.pgName}" is ready.\n\nLogin details:\nURL: ${APP_URL}\nEmail: ${credentials.email}\nPassword: ${credentials.password}\n\nPlease change your password after first login.`
+                navigator.clipboard.writeText(text)
+                showMsg('✓ Credentials copied')
+              }}
+              style={{ ...styles.primaryBtn, width: '100%', marginBottom: 8 }}>
               📋 Copy credentials to clipboard
             </button>
             <p style={{ fontSize: 12, color: '#999', textAlign: 'center', margin: '0 0 12px' }}>
-              Share via WhatsApp or email. Ask them to change password after first login.
+              Share via WhatsApp or email. Ask them to change the password after first login.
             </p>
             <button onClick={() => setCredentials(null)} style={{ ...styles.secondaryBtn, width: '100%' }}>
               Done
@@ -533,7 +604,7 @@ const styles = {
   ownerName: { fontSize: 15, fontWeight: 600 },
   ownerSub: { margin: '2px 0 0', fontSize: 12, color: '#666' },
   ownerPGs: { margin: '3px 0 0', fontSize: 12, color: '#185FA5', fontWeight: 500 },
-  ownerActions: { display: 'flex', gap: 8, flexShrink: 0 },
+  ownerActions: { display: 'flex', gap: 8, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' },
   actionBtn: { padding: '7px 12px', fontSize: 12, borderRadius: 8, border: '1px solid #ddd', background: 'white', cursor: 'pointer', whiteSpace: 'nowrap' },
   deactivateBtn: { background: '#FCEBEB', borderColor: '#F5C6C6', color: '#791F1F' },
   activateBtn: { background: '#EAF3DE', borderColor: '#A8D8A8', color: '#27500A' },
@@ -561,12 +632,14 @@ const styles = {
   modalSub: { fontSize: 13, color: '#666', margin: '-8px 0 16px' },
   label: { fontSize: 12, color: '#666', display: 'block', marginBottom: 4 },
   input: { padding: '9px 12px', fontSize: 14, borderRadius: 8, border: '1px solid #ddd', width: '100%', boxSizing: 'border-box' },
+  fieldError: { margin: '3px 0 0', fontSize: 12, color: '#D85A30' },
   infoBox: { background: '#E6F1FB', borderRadius: 8, padding: '10px 12px' },
   credBox: { background: '#F1EFE8', borderRadius: 10, padding: '14px 16px', marginBottom: 16 },
   credTitle: { fontSize: 12, fontWeight: 600, color: '#666', margin: '0 0 10px', textTransform: 'uppercase' },
   credRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid #ddd' },
   credLabel: { fontSize: 13, color: '#666' },
   credVal: { fontSize: 14, fontWeight: 500 },
+  pgSection: { background: '#F8F7F4', borderRadius: 10, padding: '12px 14px' },
   pgSectionTitle: { margin: '0 0 8px', fontSize: 13, fontWeight: 600 },
   primaryBtn: { padding: '10px 18px', fontSize: 14, fontWeight: 500, borderRadius: 8, border: 'none', background: '#1D9E75', color: 'white', cursor: 'pointer', flex: 1 },
   secondaryBtn: { padding: '10px 18px', fontSize: 14, borderRadius: 8, border: '1px solid #ddd', background: 'white', cursor: 'pointer', flex: 1 },

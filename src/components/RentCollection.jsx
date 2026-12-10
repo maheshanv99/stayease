@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
+import RemindButton from '../components/RemindButton'
+import { rentReminderText } from '../lib/whatsapp'
 
-export default function RentCollection({ propertyId }) {
+export default function RentCollection({ propertyId, pgName = 'StayEase' }) {
   const [invoices, setInvoices] = useState([])
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState('pending')
@@ -23,12 +25,13 @@ export default function RentCollection({ propertyId }) {
 
   async function markCashPaid(invoiceId) {
     if (!confirm('Mark this invoice as paid by cash?')) return
+    const inv = invoices.find(i => i.id === invoiceId)
     await supabase.from('invoices').update({ status: 'paid', paid_at: new Date().toISOString() }).eq('id', invoiceId)
     await supabase.from('payments').insert({
       invoice_id: invoiceId,
-      tenant_id: invoices.find(i => i.id === invoiceId)?.tenant_id,
+      tenant_id: inv?.tenant_id,
       property_id: propertyId,
-      amount: invoices.find(i => i.id === invoiceId)?.total_amount,
+      amount: inv?.total_amount,
       payment_mode: 'cash',
       status: 'success',
       paid_at: new Date().toISOString(),
@@ -61,16 +64,32 @@ export default function RentCollection({ propertyId }) {
         <div style={styles.list}>
           {invoices.map(inv => {
             const sc = statusColors[inv.status] || statusColors.pending
+            const month = new Date(inv.billing_month).toLocaleString('en-IN', { month: 'long', year: 'numeric' })
+            const isUnpaid = inv.status !== 'paid'
+
             return (
               <div key={inv.id} style={styles.row}>
-                <div style={{ flex: 1 }}>
+                <div style={{ flex: 1, minWidth: 160 }}>
                   <p style={styles.name}>{inv.tenants?.full_name}</p>
-                  <p style={styles.sub}>{new Date(inv.billing_month).toLocaleString('en-IN', { month: 'long', year: 'numeric' })} · {inv.tenants?.phone}</p>
+                  <p style={styles.sub}>{month} · {inv.tenants?.phone}</p>
                 </div>
+
                 <span style={{ fontSize: 14, fontWeight: 600 }}>₹{inv.total_amount.toLocaleString('en-IN')}</span>
                 <span style={{ ...styles.badge, background: sc.bg, color: sc.color }}>{inv.status}</span>
-                {inv.status !== 'paid' && (
-                  <button onClick={() => markCashPaid(inv.id)} style={styles.cashBtn}>✓ Cash paid</button>
+
+                {isUnpaid && (
+                  <>
+                    <RemindButton
+                      phone={inv.tenants?.phone}
+                      text={rentReminderText({
+                        tenantName: inv.tenants?.full_name,
+                        amount: inv.total_amount,
+                        month,
+                        pgName,
+                      })}
+                    />
+                    <button onClick={() => markCashPaid(inv.id)} style={styles.cashBtn}>✓ Cash paid</button>
+                  </>
                 )}
               </div>
             )

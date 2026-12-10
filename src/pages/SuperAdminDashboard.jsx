@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import PaymentsManager from '../components/PaymentsManager'
 import { validateOwner, getFunctionError } from '../lib/validateOwner'
+import { openWhatsApp, loginShareText } from '../lib/whatsapp'
 
 const PLANS = [
   { key: 'basic',    label: 'Basic',    price: 499,  rooms: 20 },
@@ -106,61 +107,62 @@ export default function SuperAdminDashboard() {
   }
 
   async function handleAddOwner(e) {
-  e.preventDefault()
-  setMsg('')
+    e.preventDefault()
+    setMsg('')
 
-  const errs = validateOwner({
-    fullName: fName, email: fEmail, phone: fPhone,
-    plan: fPlan, pgName: fPGName,
-  })
-  setFieldErrors(errs)
-  if (Object.keys(errs).length > 0) return
-
-  const payload = {
-    email: fEmail.trim(),
-    fullName: fName.trim(),
-    phone: fPhone.replace(/\D/g, ''),
-    plan: fPlan,
-    pgName: fPGName.trim(),
-    address: fAddress.trim(),
-  }
-
-  setSaving(true)
-  try {
-    let { data, error } = await supabase.functions.invoke('create-owner', { body: payload })
-
-    // Old login from a deleted owner: ask before reusing it
-    if (!error && data?.needsReactivation) {
-      const ok = confirm(`${data.message}\n\nEmail: ${payload.email}\n\nReactivate this owner?`)
-      if (!ok) return
-
-      const retry = await supabase.functions.invoke('create-owner', {
-        body: { ...payload, reactivate: true },
-      })
-      data = retry.data
-      error = retry.error
-    }
-
-    if (error || data?.error) {
-      setMsg(`❌ ${await getFunctionError(error, data)}`)
-      return
-    }
-
-    setCredentials({
-      email: payload.email,
-      password: data.tempPassword,
-      pgName: payload.pgName,
-      name: payload.fullName,
+    const errs = validateOwner({
+      fullName: fName, email: fEmail, phone: fPhone,
+      plan: fPlan, pgName: fPGName,
     })
-    resetAddForm()
-    setShowAddOwner(false)
-    loadOwners()
-  } catch (err) {
-    setMsg(`❌ ${err.message}`)
-  } finally {
-    setSaving(false)
+    setFieldErrors(errs)
+    if (Object.keys(errs).length > 0) return
+
+    const payload = {
+      email: fEmail.trim(),
+      fullName: fName.trim(),
+      phone: fPhone.replace(/\D/g, ''),
+      plan: fPlan,
+      pgName: fPGName.trim(),
+      address: fAddress.trim(),
+    }
+
+    setSaving(true)
+    try {
+      let { data, error } = await supabase.functions.invoke('create-owner', { body: payload })
+
+      // Old login from a deleted owner: ask before reusing it
+      if (!error && data?.needsReactivation) {
+        const ok = confirm(`${data.message}\n\nEmail: ${payload.email}\n\nReactivate this owner?`)
+        if (!ok) return
+
+        const retry = await supabase.functions.invoke('create-owner', {
+          body: { ...payload, reactivate: true },
+        })
+        data = retry.data
+        error = retry.error
+      }
+
+      if (error || data?.error) {
+        setMsg(`❌ ${await getFunctionError(error, data)}`)
+        return
+      }
+
+      setCredentials({
+        email: payload.email,
+        password: data.tempPassword,
+        pgName: payload.pgName,
+        name: payload.fullName,
+        phone: payload.phone,
+      })
+      resetAddForm()
+      setShowAddOwner(false)
+      loadOwners()
+    } catch (err) {
+      setMsg(`❌ ${err.message}`)
+    } finally {
+      setSaving(false)
+    }
   }
-}
 
   function openEditDetails(owner) {
     const pg = owner.properties?.[0] || {}
@@ -651,16 +653,33 @@ export default function SuperAdminDashboard() {
             </div>
 
             <button
+              onClick={() => openWhatsApp(credentials.phone, loginShareText({
+                pgName: credentials.pgName,
+                appUrl: APP_URL,
+                email: credentials.email,
+                password: credentials.password,
+              }))}
+              style={{ ...styles.primaryBtn, width: '100%', marginBottom: 8, background: '#25D366' }}>
+              📱 Share on WhatsApp
+            </button>
+
+            <button
               onClick={() => {
-                const text = `Welcome to StayEase!\n\nYour PG "${credentials.pgName}" is ready.\n\nLogin details:\nURL: ${APP_URL}\nEmail: ${credentials.email}\nPassword: ${credentials.password}\n\nPlease change your password after first login.`
+                const text = loginShareText({
+                  pgName: credentials.pgName,
+                  appUrl: APP_URL,
+                  email: credentials.email,
+                  password: credentials.password,
+                })
                 navigator.clipboard.writeText(text)
                 showMsg('✓ Credentials copied')
               }}
               style={{ ...styles.primaryBtn, width: '100%', marginBottom: 8 }}>
               📋 Copy credentials to clipboard
             </button>
+
             <p style={{ fontSize: 12, color: '#999', textAlign: 'center', margin: '0 0 12px' }}>
-              Share via WhatsApp or email. Ask them to change the password after first login.
+              Ask the owner to change the password after first login.
             </p>
             <button onClick={() => setCredentials(null)} style={{ ...styles.secondaryBtn, width: '100%' }}>
               Done

@@ -106,49 +106,61 @@ export default function SuperAdminDashboard() {
   }
 
   async function handleAddOwner(e) {
-    e.preventDefault()
-    setMsg('')
+  e.preventDefault()
+  setMsg('')
 
-    const errs = validateOwner({
-      fullName: fName, email: fEmail, phone: fPhone,
-      plan: fPlan, pgName: fPGName,
-    })
-    setFieldErrors(errs)
-    if (Object.keys(errs).length > 0) return
+  const errs = validateOwner({
+    fullName: fName, email: fEmail, phone: fPhone,
+    plan: fPlan, pgName: fPGName,
+  })
+  setFieldErrors(errs)
+  if (Object.keys(errs).length > 0) return
 
-    setSaving(true)
-    try {
-      const { data, error } = await supabase.functions.invoke('create-owner', {
-        body: {
-          email: fEmail.trim(),
-          fullName: fName.trim(),
-          phone: fPhone.replace(/\D/g, ''),
-          plan: fPlan,
-          pgName: fPGName.trim(),
-          address: fAddress.trim(),
-        },
-      })
-
-      if (error || data?.error) {
-        setMsg(`❌ ${await getFunctionError(error, data)}`)
-        return
-      }
-
-      setCredentials({
-        email: fEmail.trim(),
-        password: data.tempPassword,
-        pgName: fPGName.trim(),
-        name: fName.trim(),
-      })
-      resetAddForm()
-      setShowAddOwner(false)
-      loadOwners()
-    } catch (err) {
-      setMsg(`❌ ${err.message}`)
-    } finally {
-      setSaving(false)
-    }
+  const payload = {
+    email: fEmail.trim(),
+    fullName: fName.trim(),
+    phone: fPhone.replace(/\D/g, ''),
+    plan: fPlan,
+    pgName: fPGName.trim(),
+    address: fAddress.trim(),
   }
+
+  setSaving(true)
+  try {
+    let { data, error } = await supabase.functions.invoke('create-owner', { body: payload })
+
+    // Old login from a deleted owner: ask before reusing it
+    if (!error && data?.needsReactivation) {
+      const ok = confirm(`${data.message}\n\nEmail: ${payload.email}\n\nReactivate this owner?`)
+      if (!ok) return
+
+      const retry = await supabase.functions.invoke('create-owner', {
+        body: { ...payload, reactivate: true },
+      })
+      data = retry.data
+      error = retry.error
+    }
+
+    if (error || data?.error) {
+      setMsg(`❌ ${await getFunctionError(error, data)}`)
+      return
+    }
+
+    setCredentials({
+      email: payload.email,
+      password: data.tempPassword,
+      pgName: payload.pgName,
+      name: payload.fullName,
+    })
+    resetAddForm()
+    setShowAddOwner(false)
+    loadOwners()
+  } catch (err) {
+    setMsg(`❌ ${err.message}`)
+  } finally {
+    setSaving(false)
+  }
+}
 
   function openEditDetails(owner) {
     const pg = owner.properties?.[0] || {}

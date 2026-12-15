@@ -30,3 +30,15 @@ export function rentReminderText({ tenantName, amount, month, pgName }) {
 export function loginShareText({ pgName, appUrl, email, password }) {
   return `Welcome to StayEase!\n\nYour PG "${pgName}" is ready.\n\nLogin details:\nURL: ${appUrl}\nEmail: ${email}\nPassword: ${password}\n\nPlease change your password after first login.`
 }
+
+export const TENANT_TEMPLATES = [
+  { label: 'Rent reminder', body: 'Hi {name}, your rent of ₹{amount} is pending. Please pay at the earliest. — {pg}' },
+  { label: 'General notice', body: 'Hi {name}, a notice from {pg}: ' },
+  { label: 'Custom', body: '' },
+]
+
+export const OWNER_TEMPLATES = [
+  { label: 'Renewal reminder', body: 'Hi {name}, your StayEase subscription for {pg} is due for renewal. Please contact us to renew.' },
+  { label: 'General update', body: 'Hi {name}, an update from StayEase: ' },
+  { label: 'Custom', body: '' },
+]

@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import PaymentsManager from '../components/PaymentsManager'
+import BroadcastPanel from '../components/BroadcastPanel'
 import { validateOwner, getFunctionError } from '../lib/validateOwner'
-import { openWhatsApp, loginShareText } from '../lib/whatsapp'
+import { openWhatsApp, loginShareText, OWNER_TEMPLATES } from '../lib/whatsapp'
 
 const PLANS = [
   { key: 'basic',    label: 'Basic',    price: 499,  rooms: 20 },
@@ -270,9 +271,26 @@ export default function SuperAdminDashboard() {
   const totalTenants = owners.reduce((s, o) => s + o.tenantCount, 0)
   const totalPGs     = owners.reduce((s, o) => s + o.properties.length, 0)
 
+  // Active owners only, for group messages
+  const ownerRecipients = owners
+    .filter(o => o.subscription_status === 'active')
+    .map(o => ({
+      id: o.id,
+      name: o.full_name,
+      phone: o.phone,
+      pg: o.properties?.[0]?.name || '',
+    }))
+
   const fieldErr = key => fieldErrors[key]
     ? <p style={styles.fieldError}>{fieldErrors[key]}</p>
     : null
+
+  const TAB_LABELS = {
+    owners:    '👤 PG Owners',
+    revenue:   '💰 Revenue',
+    payments:  '💳 Payments',
+    broadcast: '📣 Message owners',
+  }
 
   return (
     <div style={styles.page}>
@@ -316,10 +334,10 @@ export default function SuperAdminDashboard() {
 
       {/* Tabs */}
       <div style={styles.tabBar}>
-        {['owners', 'revenue', 'payments'].map(t => (
+        {Object.keys(TAB_LABELS).map(t => (
           <button key={t} onClick={() => setActiveTab(t)}
             style={{ ...styles.tabBtn, ...(activeTab === t ? styles.tabBtnActive : {}) }}>
-            {t === 'owners' ? '👤 PG Owners' : t === 'revenue' ? '💰 Revenue' : '💳 Payments'}
+            {TAB_LABELS[t]}
           </button>
         ))}
         <button onClick={() => setShowAddOwner(true)} style={styles.addBtn}>+ Add PG owner</button>
@@ -331,6 +349,16 @@ export default function SuperAdminDashboard() {
 
         {/* Payments */}
         {activeTab === 'payments' && <PaymentsManager isSuperAdmin={true} />}
+
+        {/* Message owners */}
+        {activeTab === 'broadcast' && (
+          <BroadcastPanel
+            title="Message PG owners"
+            recipients={ownerRecipients}
+            templates={OWNER_TEMPLATES}
+            pgName="StayEase"
+          />
+        )}
 
         {/* Owners */}
         {activeTab === 'owners' && (
@@ -704,7 +732,7 @@ const styles = {
   statLabel: { fontSize: 12, color: '#666', margin: '0 0 4px' },
   statVal: { fontSize: 22, fontWeight: 600, margin: 0 },
   statSub: { fontSize: 11, color: '#999', margin: '2px 0 0' },
-  tabBar: { display: 'flex', gap: 4, padding: '10px 24px', background: 'white', borderBottom: '1px solid #eee', alignItems: 'center' },
+  tabBar: { display: 'flex', gap: 4, padding: '10px 24px', background: 'white', borderBottom: '1px solid #eee', alignItems: 'center', flexWrap: 'wrap' },
   tabBtn: { padding: '7px 16px', fontSize: 13, borderRadius: 8, border: '1px solid transparent', background: 'none', cursor: 'pointer', color: '#555' },
   tabBtnActive: { background: '#1A1A2E', color: 'white', fontWeight: 500 },
   addBtn: { marginLeft: 'auto', padding: '8px 16px', fontSize: 13, fontWeight: 500, borderRadius: 8, border: 'none', background: '#1D9E75', color: 'white', cursor: 'pointer' },

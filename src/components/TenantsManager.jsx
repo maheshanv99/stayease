@@ -86,6 +86,28 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
     setRooms(data || [])
   }
 
+  // Beds in a room that are free. excludeId ignores one tenant (used when editing them).
+  function roomFreeBeds(room, excludeId) {
+    if (!room) return []
+    const taken = tenants
+      .filter(t => t.room_id === room.id && t.id !== excludeId)
+      .map(t => t.bed_number)
+    return Array.from({ length: room.total_beds }, (_, i) => i + 1)
+      .filter(n => !taken.includes(n))
+  }
+
+  function pickAddRoom(roomId) {
+    setSelectedRoomId(roomId)
+    const free = roomFreeBeds(rooms.find(r => r.id === roomId))
+    setBedNumber(free[0] || 1)
+  }
+
+  function pickEditRoom(roomId) {
+    setERoomId(roomId)
+    const free = roomFreeBeds(rooms.find(r => r.id === roomId), editTenant?.id)
+    setEBed(free[0] || 1)
+  }
+
   // Creates the tenant's login on the server. Returns { password } or { error }.
   async function createLogin(t) {
     const { data, error } = await supabase.functions.invoke('create-tenant-login', {
@@ -104,6 +126,12 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
 
     const emailErr = validateEmail(email)
     if (emailErr) { setError(emailErr); return }
+
+    const room = rooms.find(r => r.id === selectedRoomId)
+    if (!roomFreeBeds(room).includes(bedNumber)) {
+      setError('That bed is already taken. Pick a free bed.')
+      return
+    }
 
     saveTenant()
   }
@@ -180,6 +208,12 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
     const emailErr = validateEmail(eEmail)
     if (emailErr) { setEditError(emailErr); return }
 
+    const room = rooms.find(r => r.id === eRoomId)
+    if (!roomFreeBeds(room, editTenant.id).includes(eBed)) {
+      setEditError('That bed is already taken. Pick a free bed.')
+      return
+    }
+
     saveEdit()
   }
 
@@ -231,6 +265,8 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
 
   const selectedRoom = rooms.find(r => r.id === selectedRoomId)
   const editRoom     = rooms.find(r => r.id === eRoomId)
+  const addFreeBeds  = roomFreeBeds(selectedRoom)
+  const editFreeBeds = roomFreeBeds(editRoom, editTenant?.id)
   const refund       = vacateTenant ? calcRefund(vacateTenant) : 0
   const pendingRentTotal    = (vacateData?.pendingInvoices||[]).reduce((s,i)=>s+i.total_amount,0)
   const pendingChargesTotal = (vacateData?.pendingCharges||[]).reduce((s,c)=>s+c.amount,0)
@@ -351,17 +387,29 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
 
               <label style={styles.label}>Room *</label>
               <select style={styles.input} value={selectedRoomId}
-                onChange={e=>{setSelectedRoomId(e.target.value);setBedNumber(1)}} required>
+                onChange={e => pickAddRoom(e.target.value)} required>
                 <option value="">Select a room</option>
-                {rooms.map(r => <option key={r.id} value={r.id}>{r.room_number} — {r.sharing_type} — ₹{r.base_rent.toLocaleString('en-IN')}/mo</option>)}
+                {rooms.map(r => {
+                  const free = roomFreeBeds(r)
+                  return (
+                    <option key={r.id} value={r.id} disabled={free.length === 0}>
+                      {r.room_number} — {r.sharing_type} — ₹{r.base_rent.toLocaleString('en-IN')}/mo
+                      {free.length === 0 ? ' (full)' : ` · ${free.length} bed${free.length > 1 ? 's' : ''} free`}
+                    </option>
+                  )
+                })}
               </select>
 
               {selectedRoom && (
                 <>
                   <label style={styles.label}>Bed number</label>
-                  <select style={styles.input} value={bedNumber} onChange={e=>setBedNumber(parseInt(e.target.value))}>
-                    {Array.from({length:selectedRoom.total_beds},(_,i)=>i+1).map(n=><option key={n} value={n}>Bed {n}</option>)}
-                  </select>
+                  {addFreeBeds.length === 0
+                    ? <p style={styles.hint}>No free beds in this room.</p>
+                    : (
+                      <select style={styles.input} value={bedNumber} onChange={e=>setBedNumber(parseInt(e.target.value))}>
+                        {addFreeBeds.map(n => <option key={n} value={n}>Bed {n}</option>)}
+                      </select>
+                    )}
                 </>
               )}
 
@@ -389,7 +437,7 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
               {error && <p style={{ color: '#D85A30', fontSize: 13, margin: 0 }}>{error}</p>}
               <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
                 <button type="button" onClick={() => { setShowAddTenant(false); resetAddForm() }} style={styles.secondaryBtn}>Cancel</button>
-                <button type="submit" style={styles.primaryBtn} disabled={saving}>
+                <button type="submit" style={styles.primaryBtn} disabled={saving || (selectedRoom && addFreeBeds.length === 0)}>
                   {saving ? 'Saving...' : email ? 'Add & create login' : 'Add tenant'}
                 </button>
               </div>
@@ -424,15 +472,23 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
               </div>
               <div>
                 <label style={styles.label}>Room</label>
-                <select style={styles.input} value={eRoomId} onChange={e=>{setERoomId(e.target.value);setEBed(1)}}>
-                  {rooms.map(r=><option key={r.id} value={r.id}>{r.room_number} — {r.sharing_type} — ₹{r.base_rent.toLocaleString('en-IN')}/mo</option>)}
+                <select style={styles.input} value={eRoomId} onChange={e => pickEditRoom(e.target.value)}>
+                  {rooms.map(r => {
+                    const free = roomFreeBeds(r, editTenant.id)
+                    return (
+                      <option key={r.id} value={r.id} disabled={free.length === 0 && r.id !== editTenant.room_id}>
+                        {r.room_number} — {r.sharing_type} — ₹{r.base_rent.toLocaleString('en-IN')}/mo
+                        {free.length === 0 ? ' (full)' : ` · ${free.length} bed${free.length > 1 ? 's' : ''} free`}
+                      </option>
+                    )
+                  })}
                 </select>
               </div>
               {editRoom && (
                 <div>
                   <label style={styles.label}>Bed number</label>
                   <select style={styles.input} value={eBed} onChange={e=>setEBed(parseInt(e.target.value))}>
-                    {Array.from({length:editRoom.total_beds},(_,i)=>i+1).map(n=><option key={n} value={n}>Bed {n}</option>)}
+                    {editFreeBeds.map(n => <option key={n} value={n}>Bed {n}</option>)}
                   </select>
                 </div>
               )}

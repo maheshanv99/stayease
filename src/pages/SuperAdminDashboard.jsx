@@ -357,6 +357,7 @@ export default function SuperAdminDashboard() {
             recipients={ownerRecipients}
             templates={OWNER_TEMPLATES}
             pgName="StayEase"
+            groupScope="super_admin"
           />
         )}
 

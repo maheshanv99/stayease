@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import RoomsManager from '../components/RoomsManager'
 import TenantsManager from '../components/TenantsManager'
+import TenantBroadcast from '../components/TenantBroadcast'
 import InvoiceManager from '../components/InvoiceManager'
 import RentCollection from '../components/RentCollection'
 import FoodManager from '../components/FoodManager'
@@ -103,6 +104,7 @@ export default function OwnerDashboard() {
     { key: 'maintenance',label: '🔧 Maintenance', flag: 'maintenance' },
     { key: 'charges',    label: '⚡ Charges',     flag: 'extra_charges' },
     { key: 'payments',   label: '💳 Payments',    always: true },
+    { key: 'message',    label: '📣 Message',     always: true },
     { key: 'settings',   label: '⚙️ Settings',    always: true },
   ]
   const visibleTabs = allTabs.filter(t => t.always || flags[t.flag])
@@ -180,12 +182,13 @@ export default function OwnerDashboard() {
               </>
             )}
             {activeTab === 'invoices'    && flags.invoices        && <InvoiceManager propertyId={selectedProperty?.id} />}
-            {activeTab === 'rent'        && flags.rent_collection  && <RentCollection propertyId={selectedProperty?.id} />}
+            {activeTab === 'rent'        && flags.rent_collection  && <RentCollection propertyId={selectedProperty?.id} pgName={selectedProperty?.name} />}
             {activeTab === 'food'        && flags.food_management  && <FoodManager propertyId={selectedProperty?.id} />}
             {activeTab === 'reports'     && flags.reports          && <ReportsManager propertyId={selectedProperty?.id} />}
             {activeTab === 'maintenance' && flags.maintenance      && <MaintenanceManager propertyId={selectedProperty?.id} />}
             {activeTab === 'charges'     && flags.extra_charges    && <ExtraChargesManager propertyId={selectedProperty?.id} />}
             {activeTab === 'payments'    &&                              <PaymentsManager propertyId={selectedProperty?.id} />}
+            {activeTab === 'message'     &&                              <TenantBroadcast propertyId={selectedProperty?.id} pgName={selectedProperty?.name} />}
             {activeTab === 'settings' && (
               <SettingsManager
                 property={selectedProperty}

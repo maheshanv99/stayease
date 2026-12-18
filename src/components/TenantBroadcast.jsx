@@ -45,6 +45,7 @@ export default function TenantBroadcast({ propertyId, pgName }) {
       templates={TENANT_TEMPLATES}
       pgName={pgName}
       filters={FILTERS}
+      groupScope={`property:${propertyId}`}
     />
   )
 }

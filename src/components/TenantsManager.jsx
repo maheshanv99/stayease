@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
+import { getFunctionError } from '../lib/validateOwner'
+import { openWhatsApp, loginShareText } from '../lib/whatsapp'
+
+const APP_URL = window.location.origin
 
 const HANDOVER_CHECKLIST = [
   { key: 'key_returned',  label: 'Key / access card returned' },
@@ -22,7 +26,7 @@ function validateEmail(email) {
   return ''
 }
 
-export default function TenantsManager({ propertyId, onTenantsChanged }) {
+export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 'StayEase' }) {
   const [tenants, setTenants]             = useState([])
   const [rooms, setRooms]                 = useState([])
   const [loading, setLoading]             = useState(true)
@@ -30,7 +34,7 @@ export default function TenantsManager({ propertyId, onTenantsChanged }) {
   const [editTenant, setEditTenant]       = useState(null)
   const [vacateTenant, setVacateTenant]   = useState(null)
   const [vacateData, setVacateData]       = useState(null)
-  const [inviteMsg, setInviteMsg]         = useState({})
+  const [credentials, setCredentials]     = useState(null) // { name, phone, email, password }
 
   // Add form
   const [fullName, setFullName]           = useState('')
@@ -82,6 +86,15 @@ export default function TenantsManager({ propertyId, onTenantsChanged }) {
     setRooms(data || [])
   }
 
+  // Creates the tenant's login on the server. Returns { password } or { error }.
+  async function createLogin(t) {
+    const { data, error } = await supabase.functions.invoke('create-tenant-login', {
+      body: { tenantId: t.id, email: t.email, fullName: t.full_name, phone: t.phone },
+    })
+    if (error || data?.error) return { error: await getFunctionError(error, data) }
+    return { password: data.tempPassword }
+  }
+
   function handleAddFormSubmit(e) {
     e.preventDefault()
     setError('')
@@ -97,10 +110,12 @@ export default function TenantsManager({ propertyId, onTenantsChanged }) {
 
   async function saveTenant() {
     setSaving(true)
+    const cleanPhone = phone.replace(/\s/g, '')
+
     const { data: tenantData, error: tenantError } = await supabase.from('tenants').insert({
       property_id: propertyId, room_id: selectedRoomId,
       bed_number: bedNumber, full_name: fullName,
-      phone: phone.replace(/\s/g, ''),
+      phone: cleanPhone,
       email: email || null, move_in_date: moveInDate,
       advance_amount: parseInt(advanceAmount) || 0,
       advance_months: advanceMonths, advance_notes: advanceNotes || null,
@@ -109,21 +124,41 @@ export default function TenantsManager({ propertyId, onTenantsChanged }) {
 
     if (tenantError) { setError(tenantError.message); setSaving(false); return }
 
+    // Create the login only when an email is given
+    let loginResult = null
     if (email) {
-      await supabase.functions.invoke('invite-tenant', {
-        body: { email, fullName, phone, tenantId: tenantData?.id || '' }
-      })
+      loginResult = await createLogin({ id: tenantData.id, email, full_name: fullName, phone: cleanPhone })
     }
 
     resetAddForm()
-    setSaving(false); setShowAddTenant(false)
-    loadTenants(); if (onTenantsChanged) onTenantsChanged()
+    setSaving(false)
+    setShowAddTenant(false)
+    loadTenants()
+    if (onTenantsChanged) onTenantsChanged()
+
+    if (loginResult?.error) {
+      alert(`Tenant added, but the login was not created:\n\n${loginResult.error}\n\nUse 🔑 Create login in the tenant list to try again.`)
+    } else if (loginResult) {
+      setCredentials({ name: fullName, phone: cleanPhone, email, password: loginResult.password })
+    }
   }
 
   function resetAddForm() {
     setFullName(''); setPhone(''); setEmail(''); setSelectedRoomId('')
     setBedNumber(1); setAdvanceAmount(''); setAdvanceMonths(1)
     setAdvanceNotes(''); setError('')
+  }
+
+  async function makeLogin(t) {
+    if (!t.email) {
+      alert('Add an email to this tenant first (✏️ Edit), then create the login.')
+      return
+    }
+    const r = await createLogin(t)
+    if (r.error) { alert(`Could not create login:\n\n${r.error}`); return }
+    setCredentials({ name: t.full_name, phone: t.phone, email: t.email, password: r.password })
+    loadTenants()
+    if (onTenantsChanged) onTenantsChanged()
   }
 
   function startEdit(tenant) {
@@ -150,26 +185,19 @@ export default function TenantsManager({ propertyId, onTenantsChanged }) {
 
   async function saveEdit() {
     setEditSaving(true)
-    const { error } = await supabase.from('tenants').update({
+    const update = {
       full_name: eName, phone: ePhone.replace(/\s/g, ''),
-      email: eEmail || null, room_id: eRoomId, bed_number: eBed,
+      room_id: eRoomId, bed_number: eBed,
       advance_amount: parseInt(eAdvance) || 0,
       advance_notes: eAdvanceNotes || null,
-    }).eq('id', editTenant.id)
+    }
+    // Only tenants without a login can have their email changed here
+    if (!editTenant.user_id) update.email = eEmail || null
+
+    const { error } = await supabase.from('tenants').update(update).eq('id', editTenant.id)
     if (error) { setEditError(error.message); setEditSaving(false); return }
     setEditSaving(false); setEditTenant(null)
     loadTenants(); if (onTenantsChanged) onTenantsChanged()
-  }
-
-  async function sendInvite(t) {
-    if (!t.email) { alert('No email on record. Edit the tenant to add one.'); return }
-    setInviteMsg(prev => ({ ...prev, [t.id]: 'Sending...' }))
-    const { data, error } = await supabase.functions.invoke('invite-tenant', {
-      body: { email: t.email, fullName: t.full_name, phone: t.phone, tenantId: t.id }
-    })
-    setInviteMsg(prev => ({ ...prev, [t.id]: error || data?.error ? '❌ Failed' : '✓ Sent!' }))
-    setTimeout(() => setInviteMsg(prev => ({ ...prev, [t.id]: '' })), 4000)
-    if (!error && !data?.error) loadTenants()
   }
 
   async function startVacate(tenant) {
@@ -207,6 +235,13 @@ export default function TenantsManager({ propertyId, onTenantsChanged }) {
   const pendingRentTotal    = (vacateData?.pendingInvoices||[]).reduce((s,i)=>s+i.total_amount,0)
   const pendingChargesTotal = (vacateData?.pendingCharges||[]).reduce((s,c)=>s+c.amount,0)
 
+  const credText = credentials ? loginShareText({
+    pgName,
+    appUrl: APP_URL,
+    email: credentials.email,
+    password: credentials.password,
+  }) : ''
+
   return (
     <div>
       <div style={styles.headerRow}>
@@ -231,20 +266,63 @@ export default function TenantsManager({ propertyId, onTenantsChanged }) {
                 <p style={styles.tenantSub}>
                   {t.phone}
                   {t.email
-                    ? <> · {t.email}{!t.user_id && <span style={styles.unconfirmed}> · unconfirmed</span>}</>
+                    ? <> · {t.email}{!t.user_id && <span style={styles.unconfirmed}> · no login yet</span>}</>
                     : ' · No email'}
                 </p>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' }}>
-                <button onClick={() => sendInvite(t)} style={styles.inviteBtn}>
-                  {t.user_id ? '✓ Linked' : '📧 Send invite'}
-                </button>
-                {inviteMsg[t.id] && <span style={styles.inviteMsg}>{inviteMsg[t.id]}</span>}
+                {t.user_id
+                  ? <span style={styles.linkedBadge}>✓ Login active</span>
+                  : <button onClick={() => makeLogin(t)} style={styles.inviteBtn}>🔑 Create login</button>}
                 <button onClick={() => startEdit(t)} style={styles.editBtn}>✏️ Edit</button>
                 <button onClick={() => startVacate(t)} style={styles.vacateBtn}>Vacate</button>
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Login credentials popup */}
+      {credentials && (
+        <div style={styles.overlay}>
+          <div style={styles.modal}>
+            <div style={{ textAlign: 'center', marginBottom: 16 }}>
+              <span style={{ fontSize: 36 }}>✅</span>
+              <h3 style={{ margin: '8px 0 4px' }}>Tenant login created!</h3>
+              <p style={{ fontSize: 13, color: '#666', margin: 0 }}>{credentials.name}</p>
+            </div>
+
+            <div style={styles.credBox}>
+              <p style={styles.credTitle}>Login details — share with tenant</p>
+              <div style={styles.credRow}>
+                <span style={styles.credLabel}>App URL</span>
+                <span style={styles.credVal}>{APP_URL}</span>
+              </div>
+              <div style={styles.credRow}>
+                <span style={styles.credLabel}>Email</span>
+                <span style={styles.credVal}>{credentials.email}</span>
+              </div>
+              <div style={styles.credRow}>
+                <span style={styles.credLabel}>Password</span>
+                <span style={{ ...styles.credVal, fontWeight: 700, fontSize: 18, color: '#1D9E75' }}>{credentials.password}</span>
+              </div>
+            </div>
+
+            <button onClick={() => openWhatsApp(credentials.phone, credText)}
+              style={{ ...styles.primaryBtn, width: '100%', marginBottom: 8, background: '#25D366' }}>
+              📱 Send on WhatsApp
+            </button>
+            <button onClick={() => { navigator.clipboard.writeText(credText); alert('Login details copied') }}
+              style={{ ...styles.primaryBtn, width: '100%', marginBottom: 8 }}>
+              📋 Copy login details
+            </button>
+            <p style={{ fontSize: 12, color: '#999', textAlign: 'center', margin: '0 0 12px' }}>
+              Ask the tenant to change the password after first login.
+            </p>
+            <button onClick={() => setCredentials(null)} style={{ ...styles.secondaryBtn, width: '100%' }}>
+              Done
+            </button>
+          </div>
         </div>
       )}
 
@@ -264,10 +342,10 @@ export default function TenantsManager({ propertyId, onTenantsChanged }) {
 
               <div>
                 <input style={styles.input} type="email"
-                  placeholder="Email (for app invite)"
+                  placeholder="Email (their login ID)"
                   value={email} onChange={e=>setEmail(e.target.value)} />
                 <p style={styles.hint}>
-                  An invite goes to this address. It's confirmed once they set their password — the row shows ✓ Linked.
+                  Used as the login. A password is shown after saving, to share on WhatsApp.
                 </p>
               </div>
 
@@ -312,7 +390,7 @@ export default function TenantsManager({ propertyId, onTenantsChanged }) {
               <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
                 <button type="button" onClick={() => { setShowAddTenant(false); resetAddForm() }} style={styles.secondaryBtn}>Cancel</button>
                 <button type="submit" style={styles.primaryBtn} disabled={saving}>
-                  {saving ? 'Saving...' : email ? 'Add & send invite' : 'Add tenant'}
+                  {saving ? 'Saving...' : email ? 'Add & create login' : 'Add tenant'}
                 </button>
               </div>
             </form>
@@ -336,12 +414,13 @@ export default function TenantsManager({ propertyId, onTenantsChanged }) {
                 <p style={styles.hint}>10 digits, starting with 6-9</p>
               </div>
               <div>
-                <label style={styles.label}>Email</label>
+                <label style={styles.label}>Email (login ID)</label>
                 <input style={styles.input} type="email" value={eEmail}
+                  disabled={!!editTenant.user_id}
                   onChange={e=>setEEmail(e.target.value)} />
                 {editTenant.user_id
-                  ? <p style={styles.hintOk}>✓ Confirmed — tenant has activated this address.</p>
-                  : <p style={styles.hint}>Not yet confirmed. Changing it re-sends the invite.</p>}
+                  ? <p style={styles.hintOk}>✓ Login active. The email can't be changed here.</p>
+                  : <p style={styles.hint}>No login yet. Save an email, then use 🔑 Create login in the list.</p>}
               </div>
               <div>
                 <label style={styles.label}>Room</label>
@@ -454,8 +533,8 @@ const styles = {
   tenantSub: { margin:'2px 0 0', fontSize:12, color:'#666' },
   advanceBadge: { color:'#185FA5', fontWeight:500 },
   inviteBtn: { fontSize:12, padding:'5px 10px', borderRadius:6, border:'1px solid #1D9E75', background:'#E1F5EE', color:'#0F6E56', cursor:'pointer', whiteSpace:'nowrap' },
+  linkedBadge: { fontSize:12, padding:'5px 10px', color:'#27500A', fontWeight:500, whiteSpace:'nowrap' },
   editBtn: { fontSize:12, padding:'5px 10px', borderRadius:6, border:'1px solid #ddd', background:'white', cursor:'pointer', whiteSpace:'nowrap' },
-  inviteMsg: { fontSize:11, color:'#1D9E75', fontWeight:500 },
   vacateBtn: { fontSize:12, padding:'5px 10px', borderRadius:6, border:'1px solid #ddd', background:'white', cursor:'pointer', color:'#993C1D' },
   overlay: { position:'fixed', inset:0, background:'rgba(0,0,0,0.5)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:100, padding:'20px 0', overflowY:'auto' },
   modal: { background:'white', borderRadius:12, padding:24, width:400, maxHeight:'90vh', overflowY:'auto' },
@@ -464,6 +543,11 @@ const styles = {
   input: { padding:'9px 12px', fontSize:14, borderRadius:8, border:'1px solid #ddd', width:'100%', boxSizing:'border-box' },
   hintOk: { fontSize:11, color:'#1D9E75', fontWeight:500, margin:'3px 0 0' },
   unconfirmed: { color:'#854F0B', fontWeight:500 },
+  credBox: { background:'#F1EFE8', borderRadius:10, padding:'14px 16px', marginBottom:16 },
+  credTitle: { fontSize:12, fontWeight:600, color:'#666', margin:'0 0 10px', textTransform:'uppercase' },
+  credRow: { display:'flex', justifyContent:'space-between', alignItems:'center', padding:'6px 0', borderBottom:'1px solid #ddd' },
+  credLabel: { fontSize:13, color:'#666' },
+  credVal: { fontSize:14, fontWeight:500 },
   advanceSection: { background:'#F1EFE8', borderRadius:10, padding:'12px 14px', display:'flex', flexDirection:'column', gap:8 },
   advanceSectionTitle: { margin:'0 0 4px', fontSize:13, fontWeight:600 },
   primaryBtn: { padding:'10px 18px', fontSize:14, fontWeight:500, borderRadius:8, border:'none', background:'#1D9E75', color:'white', cursor:'pointer', flex:1 },

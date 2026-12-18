@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import ChangePassword from '../components/ChangePassword'
+import RazorpayPayment from '../components/RazorpayPayment'
 
 const TABS = [
   { key: 'home',        label: '🏠 Home' },
@@ -91,6 +92,8 @@ export default function TenantDashboard() {
   const latestInvoice = invoices[0]
   const pendingInvoices = invoices.filter(i => i.status === 'pending' || i.status === 'overdue')
   const totalPending = pendingInvoices.reduce((s, i) => s + i.total_amount, 0)
+  // Oldest unpaid invoice is paid first
+  const oldestDue = pendingInvoices[pendingInvoices.length - 1]
 
   if (loading) return (
     <div style={styles.page}>
@@ -156,6 +159,11 @@ export default function TenantDashboard() {
                 <div style={{ flex: 1 }}>
                   <p style={styles.dueLabel}>Total dues pending</p>
                   <p style={styles.dueAmount}>₹{totalPending.toLocaleString('en-IN')}</p>
+                  {oldestDue && (
+                    <div style={{ marginTop: 10 }}>
+                      <RazorpayPayment invoice={oldestDue} tenant={tenant} onSuccess={loadAll} />
+                    </div>
+                  )}
                 </div>
                 <button style={styles.payBtn} onClick={() => setActiveTab('invoices')}>View invoices →</button>
               </div>
@@ -229,20 +237,27 @@ export default function TenantDashboard() {
               invoices.map(inv => {
                 const isPaid = inv.status === 'paid'
                 return (
-                  <div key={inv.id} style={styles.invoiceRow}>
-                    <div style={{ flex: 1 }}>
-                      <p style={styles.invoiceName}>
-                        {new Date(inv.billing_month).toLocaleString('en-IN', { month: 'long', year: 'numeric' })}
-                      </p>
-                      <p style={styles.invoiceSub}>
-                        Due {new Date(inv.due_date).toLocaleDateString('en-IN')}
-                        {inv.paid_at ? ` · Paid ${new Date(inv.paid_at).toLocaleDateString('en-IN')}` : ''}
-                      </p>
+                  <div key={inv.id} style={{ borderBottom: '1px solid #f5f5f5', padding: '10px 0' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div style={{ flex: 1 }}>
+                        <p style={styles.invoiceName}>
+                          {new Date(inv.billing_month).toLocaleString('en-IN', { month: 'long', year: 'numeric' })}
+                        </p>
+                        <p style={styles.invoiceSub}>
+                          Due {new Date(inv.due_date).toLocaleDateString('en-IN')}
+                          {inv.paid_at ? ` · Paid ${new Date(inv.paid_at).toLocaleDateString('en-IN')}` : ''}
+                        </p>
+                      </div>
+                      <span style={{ ...styles.statusBadge, background: isPaid ? '#EAF3DE' : inv.status === 'overdue' ? '#FCEBEB' : '#FAEEDA', color: isPaid ? '#27500A' : inv.status === 'overdue' ? '#791F1F' : '#854F0B' }}>
+                        {inv.status}
+                      </span>
+                      <span style={{ fontSize: 15, fontWeight: 600 }}>₹{inv.total_amount.toLocaleString('en-IN')}</span>
                     </div>
-                    <span style={{ ...styles.statusBadge, background: isPaid ? '#EAF3DE' : inv.status === 'overdue' ? '#FCEBEB' : '#FAEEDA', color: isPaid ? '#27500A' : inv.status === 'overdue' ? '#791F1F' : '#854F0B' }}>
-                      {inv.status}
-                    </span>
-                    <span style={{ fontSize: 15, fontWeight: 600 }}>₹{inv.total_amount.toLocaleString('en-IN')}</span>
+                    {!isPaid && (
+                      <div style={{ marginTop: 8 }}>
+                        <RazorpayPayment invoice={inv} tenant={tenant} onSuccess={loadAll} />
+                      </div>
+                    )}
                   </div>
                 )
               })
@@ -375,7 +390,6 @@ const styles = {
   card: { background: 'white', borderRadius: 12, padding: '14px 16px', marginBottom: 12 },
   cardTitle: { fontSize: 13, fontWeight: 600, margin: '0 0 10px', color: '#444', display: 'flex', alignItems: 'center', gap: 8 },
   breakdownRow: { display: 'flex', justifyContent: 'space-between', fontSize: 13, padding: '6px 0', borderBottom: '1px solid #f5f5f5' },
-  invoiceRow: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderBottom: '1px solid #f5f5f5' },
   invoiceName: { margin: 0, fontSize: 14, fontWeight: 500 },
   invoiceSub: { margin: '2px 0 0', fontSize: 12, color: '#666' },
   statusBadge: { fontSize: 11, padding: '2px 8px', borderRadius: 99, fontWeight: 500, whiteSpace: 'nowrap' },

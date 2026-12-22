@@ -4,7 +4,6 @@ import { supabase } from '../lib/supabase'
 const TABS = [
   { key: 'summary', label: 'Summary' },
   { key: 'rent', label: 'Rent' },
-  { key: 'payments', label: 'Payments' },
   { key: 'maintenance', label: 'Maintenance' },
   { key: 'charges', label: 'Charges' },
   { key: 'overdue', label: 'Overdue' },
@@ -85,22 +84,6 @@ function buildTable(tab, report, search, statusFilter) {
         { label: 'Balance', value: balanceOf, money: true, highlight: true },
         { label: 'Status', value: i => i.status, badge: true },
         ACTIONS_COLUMN,
-      ],
-      rows,
-    }
-  }
-
-  if (tab === 'payments') {
-    const rows = report.payments
-      .filter(p => byText(p.tenants?.full_name))
-      .sort((a, b) => new Date(b.paid_at) - new Date(a.paid_at))
-    return {
-      columns: [
-        { label: 'Date', value: p => dateLabel(p.paid_at) },
-        { label: 'Tenant', value: p => p.tenants?.full_name || '', bold: true },
-        { label: 'Mode', value: p => p.payment_mode || '' },
-        { label: 'Amount', value: p => Number(p.amount || 0), money: true },
-        { label: 'Reference', value: p => p.razorpay_payment_id || 'Cash / manual' },
       ],
       rows,
     }

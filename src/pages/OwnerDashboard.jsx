@@ -5,7 +5,6 @@ import RoomsManager from '../components/RoomsManager'
 import TenantsManager from '../components/TenantsManager'
 import TenantBroadcast from '../components/TenantBroadcast'
 import InvoiceManager from '../components/InvoiceManager'
-import RentCollection from '../components/RentCollection'
 import FoodManager from '../components/FoodManager'
 import ReportsManager from '../components/ReportsManager'
 import MaintenanceManager from '../components/MaintenanceManager'
@@ -67,7 +66,7 @@ export default function OwnerDashboard() {
     else setLoading(false)
   }
 
-   async function loadStats(propertyId) {
+  async function loadStats(propertyId) {
     setLoading(true)
     const { data: rooms } = await supabase.from('rooms').select('total_beds').eq('property_id', propertyId)
     const { data: tenants } = await supabase.from('tenants').select('id').eq('property_id', propertyId).eq('status', 'active')
@@ -99,7 +98,6 @@ export default function OwnerDashboard() {
     { key: 'rooms',      label: '🏠 Rooms',      always: true },
     { key: 'tenants',    label: '👤 Tenants',     always: true, badge: pendingCount },
     { key: 'invoices',   label: '🧾 Invoices',    flag: 'invoices' },
-    { key: 'rent',       label: '💰 Rent',        flag: 'rent_collection' },
     { key: 'food',       label: '🍱 Food',        flag: 'food_management' },
     { key: 'reports',    label: '📊 Reports',     flag: 'reports' },
     { key: 'maintenance',label: '🔧 Maintenance', flag: 'maintenance' },
@@ -194,7 +192,6 @@ export default function OwnerDashboard() {
               </>
             )}
             {activeTab === 'invoices'    && flags.invoices        && <InvoiceManager propertyId={selectedProperty?.id} />}
-            {activeTab === 'rent'        && flags.rent_collection  && <RentCollection propertyId={selectedProperty?.id} pgName={selectedProperty?.name} />}
             {activeTab === 'food'        && flags.food_management  && <FoodManager propertyId={selectedProperty?.id} />}
             {activeTab === 'reports'     && flags.reports          && <ReportsManager propertyId={selectedProperty?.id} />}
             {activeTab === 'maintenance' && flags.maintenance      && <MaintenanceManager propertyId={selectedProperty?.id} />}

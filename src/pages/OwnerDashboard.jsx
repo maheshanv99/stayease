@@ -118,7 +118,9 @@ export default function OwnerDashboard() {
     <div style={styles.page}>
       {/* Top bar */}
       <div style={styles.topbar}>
-        <h2 style={styles.logo}>StayEase</h2>
+        <h2 style={styles.logo}>
+          <span style={styles.logoMark}>S</span>StayEase
+        </h2>
         <div style={styles.topbarRight}>
           <span style={styles.userName}>{profile?.full_name}</span>
           <button onClick={() => setShowChangePassword(true)} style={styles.logoutBtn}>🔑 Password</button>
@@ -129,8 +131,8 @@ export default function OwnerDashboard() {
 
       {properties.length === 0 && !loading ? (
         <div style={styles.emptyState}>
-          <h3>No properties yet</h3>
-          <p style={{ color: '#666' }}>Add your first PG to get started.</p>
+          <h3 style={{ margin: '0 0 8px', color: '#111827' }}>No properties yet</h3>
+          <p style={{ color: '#6B7280', margin: '0 0 20px' }}>Add your first PG to get started.</p>
           <button onClick={() => setShowAddProperty(true)} style={styles.primaryBtn}>+ Add property</button>
         </div>
       ) : (
@@ -145,14 +147,23 @@ export default function OwnerDashboard() {
             <button onClick={() => setShowAddProperty(true)} style={styles.secondaryBtn}>+ Add property</button>
           </div>
 
-          {/* Stats strip */}
+          {/* Stats */}
           <div style={styles.statsStrip}>
-            <div style={styles.statPill}><span style={styles.statPillLabel}>Occupancy</span><span style={styles.statPillVal}>{occupancyPct}%</span></div>
-            <div style={styles.statPill}><span style={styles.statPillLabel}>Rooms</span><span style={styles.statPillVal}>{stats.totalRooms}</span></div>
-            <div style={styles.statPill}><span style={styles.statPillLabel}>Tenants</span><span style={styles.statPillVal}>{stats.occupiedBeds}</span></div>
-            <div style={{ ...styles.statPill, background: stats.pendingAmount > 0 ? '#FAEEDA' : undefined }}>
+            <div style={styles.statPill}>
+              <span style={styles.statPillLabel}>Occupancy</span>
+              <span style={styles.statPillVal}>{occupancyPct}%</span>
+            </div>
+            <div style={styles.statPill}>
+              <span style={styles.statPillLabel}>Rooms</span>
+              <span style={styles.statPillVal}>{stats.totalRooms}</span>
+            </div>
+            <div style={styles.statPill}>
+              <span style={styles.statPillLabel}>Tenants</span>
+              <span style={styles.statPillVal}>{stats.occupiedBeds}</span>
+            </div>
+            <div style={{ ...styles.statPill, ...(stats.pendingAmount > 0 ? styles.statPillWarn : {}) }}>
               <span style={styles.statPillLabel}>Pending rent</span>
-              <span style={{ ...styles.statPillVal, color: stats.pendingAmount > 0 ? '#854F0B' : undefined }}>
+              <span style={{ ...styles.statPillVal, color: stats.pendingAmount > 0 ? '#B45309' : '#111827' }}>
                 ₹{stats.pendingAmount.toLocaleString('en-IN')}
               </span>
             </div>
@@ -163,7 +174,7 @@ export default function OwnerDashboard() {
             {visibleTabs.map(t => (
               <button key={t.key} onClick={() => setActiveTab(t.key)}
                 style={{ ...styles.tabBtn, ...(activeTab === t.key ? styles.tabBtnActive : {}) }}>
-                <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   {t.label}
                   {t.badge > 0 && (
                     <span style={styles.tabBadge}>{t.badge}</span>
@@ -205,8 +216,8 @@ export default function OwnerDashboard() {
       {showAddProperty && (
         <div style={styles.overlay} onClick={() => setShowAddProperty(false)}>
           <div style={styles.modal} onClick={e => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>Add a property</h3>
-            <form onSubmit={handleAddProperty} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <h3 style={{ marginTop: 0, color: '#111827' }}>Add a property</h3>
+            <form onSubmit={handleAddProperty} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <input style={styles.modalInput} placeholder="Property name (e.g. Sunrise PG)" value={newPropertyName} onChange={e => setNewPropertyName(e.target.value)} required />
               <input style={styles.modalInput} placeholder="Address" value={newPropertyAddress} onChange={e => setNewPropertyAddress(e.target.value)} required />
               <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
@@ -221,28 +232,188 @@ export default function OwnerDashboard() {
   )
 }
 
+const ACCENT = '#0F6E56'
+const ACCENT_LIGHT = '#E1F5EE'
+
 const styles = {
-  page: { minHeight: '100vh', background: '#F1EFE8', fontFamily: 'system-ui, sans-serif' },
-  topbar: { background: 'white', padding: '14px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #eee' },
-  logo: { margin: 0, color: '#1D9E75', fontSize: 18 },
-  topbarRight: { display: 'flex', alignItems: 'center', gap: 14 },
-  userName: { fontSize: 13, color: '#666' },
-  logoutBtn: { fontSize: 13, padding: '6px 12px', borderRadius: 6, border: '1px solid #ddd', background: 'white', cursor: 'pointer' },
-  emptyState: { textAlign: 'center', padding: '4rem 0' },
-  propertyBar: { display: 'flex', gap: 10, padding: '14px 24px', background: 'white', borderBottom: '1px solid #eee' },
-  propertySelect: { flex: 1, padding: '8px 12px', borderRadius: 8, border: '1px solid #ddd', fontSize: 14 },
-  statsStrip: { display: 'flex', gap: 10, padding: '12px 24px', background: 'white', borderBottom: '1px solid #eee', flexWrap: 'wrap' },
-  statPill: { background: '#F1EFE8', borderRadius: 8, padding: '6px 14px', display: 'flex', gap: 8, alignItems: 'center' },
-  statPillLabel: { fontSize: 12, color: '#666' },
-  statPillVal: { fontSize: 14, fontWeight: 600 },
-  tabBar: { display: 'flex', gap: 4, padding: '10px 24px', background: 'white', borderBottom: '1px solid #eee', overflowX: 'auto' },
-  tabBtn: { padding: '7px 14px', fontSize: 13, borderRadius: 8, border: '1px solid transparent', background: 'none', cursor: 'pointer', whiteSpace: 'nowrap', color: '#555' },
-  tabBtnActive: { background: '#E1F5EE', color: '#0F6E56', fontWeight: 500, border: '1px solid #A8D8B0' },
-  tabBadge: { background: '#D85A30', color: 'white', fontSize: 10, fontWeight: 700, borderRadius: 99, padding: '1px 5px', minWidth: 16, textAlign: 'center' },
-  content: { maxWidth: 960, margin: '0 auto', padding: '24px' },
-  overlay: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 },
-  modal: { background: 'white', borderRadius: 12, padding: 24, width: 360 },
-  modalInput: { padding: '10px 12px', fontSize: 14, borderRadius: 8, border: '1px solid #ddd' },
-  primaryBtn: { padding: '10px 18px', fontSize: 14, fontWeight: 500, borderRadius: 8, border: 'none', background: '#1D9E75', color: 'white', cursor: 'pointer', flex: 1 },
-  secondaryBtn: { padding: '10px 18px', fontSize: 14, borderRadius: 8, border: '1px solid #ddd', background: 'white', cursor: 'pointer' },
+  page: {
+    minHeight: '100vh',
+    background: '#F4F6F5',
+    fontFamily: 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif',
+    color: '#1F2937',
+  },
+  topbar: {
+    background: '#FFFFFF',
+    padding: '14px 24px',
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderBottom: '1px solid #E5E7EB',
+    position: 'sticky',
+    top: 0,
+    zIndex: 10,
+  },
+  logo: {
+    margin: 0,
+    display: 'flex',
+    alignItems: 'center',
+    gap: 10,
+    color: ACCENT,
+    fontSize: 19,
+    fontWeight: 700,
+    letterSpacing: '-0.01em',
+  },
+  logoMark: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    background: '#1D9E75',
+    color: '#FFFFFF',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    fontSize: 15,
+    fontWeight: 700,
+  },
+  topbarRight: { display: 'flex', alignItems: 'center', gap: 12 },
+  userName: { fontSize: 13, color: '#6B7280', marginRight: 4 },
+  logoutBtn: {
+    fontSize: 13,
+    padding: '7px 14px',
+    borderRadius: 999,
+    border: '1px solid #E5E7EB',
+    background: '#FFFFFF',
+    cursor: 'pointer',
+    color: '#374151',
+    fontWeight: 500,
+  },
+  emptyState: { textAlign: 'center', padding: '5rem 1rem' },
+  propertyBar: {
+    display: 'flex',
+    gap: 12,
+    padding: '20px 32px 0',
+    alignItems: 'center',
+  },
+  propertySelect: {
+    flex: 1,
+    padding: '11px 14px',
+    borderRadius: 10,
+    border: '1px solid #D1D5DB',
+    fontSize: 14,
+    background: '#FFFFFF',
+    color: '#111827',
+    outline: 'none',
+  },
+  statsStrip: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+    gap: 12,
+    padding: '16px 32px 0',
+  },
+  statPill: {
+    background: '#FFFFFF',
+    border: '1px solid #E5E7EB',
+    borderRadius: 14,
+    padding: '16px 18px',
+    boxShadow: '0 1px 2px rgba(16, 24, 40, 0.04)',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+  },
+  statPillWarn: {
+    background: '#FFF8EB',
+    border: '1px solid #F5C77E',
+  },
+  statPillLabel: {
+    fontSize: 12,
+    color: '#6B7280',
+    textTransform: 'uppercase',
+    letterSpacing: '0.04em',
+    fontWeight: 600,
+  },
+  statPillVal: { fontSize: 22, fontWeight: 700, color: '#111827' },
+  tabBar: {
+    display: 'flex',
+    gap: 6,
+    padding: '20px 32px 0',
+    overflowX: 'auto',
+  },
+  tabBtn: {
+    padding: '9px 16px',
+    fontSize: 13,
+    borderRadius: 999,
+    border: '1px solid transparent',
+    background: 'transparent',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+    color: '#4B5563',
+    fontWeight: 500,
+  },
+  tabBtnActive: {
+    background: ACCENT,
+    color: '#FFFFFF',
+    border: `1px solid ${ACCENT}`,
+  },
+  tabBadge: {
+    background: '#D85A30',
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: 700,
+    borderRadius: 99,
+    padding: '1px 6px',
+    minWidth: 16,
+    textAlign: 'center',
+  },
+  content: {
+    maxWidth: 1080,
+    margin: '0 auto',
+    padding: '20px 32px 48px',
+  },
+  overlay: {
+    position: 'fixed',
+    inset: 0,
+    background: 'rgba(17, 24, 39, 0.45)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 100,
+    padding: 16,
+  },
+  modal: {
+    background: '#FFFFFF',
+    borderRadius: 16,
+    padding: 28,
+    width: 380,
+    maxWidth: '100%',
+    boxShadow: '0 20px 40px rgba(0, 0, 0, 0.15)',
+  },
+  modalInput: {
+    padding: '11px 14px',
+    fontSize: 14,
+    borderRadius: 10,
+    border: '1px solid #D1D5DB',
+    outline: 'none',
+    color: '#111827',
+  },
+  primaryBtn: {
+    padding: '11px 18px',
+    fontSize: 14,
+    fontWeight: 600,
+    borderRadius: 10,
+    border: 'none',
+    background: '#1D9E75',
+    color: '#FFFFFF',
+    cursor: 'pointer',
+    flex: 1,
+  },
+  secondaryBtn: {
+    padding: '11px 18px',
+    fontSize: 14,
+    fontWeight: 500,
+    borderRadius: 10,
+    border: '1px solid #D1D5DB',
+    background: '#FFFFFF',
+    color: '#374151',
+    cursor: 'pointer',
+  },
 }

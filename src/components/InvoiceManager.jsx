@@ -8,12 +8,20 @@ function currentMonth() {
   return { monthStr: `${y}-${m}-01`, dueStr: `${y}-${m}-07` }
 }
 
+const rupees = n => `₹${Number(n || 0).toLocaleString('en-IN')}`
+const monthLabel = s => new Date(s).toLocaleString('en-IN', { month: 'short', year: 'numeric' })
+const dateLabel = s => new Date(s).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+
 export default function InvoiceManager({ propertyId }) {
   const [invoices, setInvoices] = useState([])
   const [tenants, setTenants] = useState([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
+
+  const [search, setSearch] = useState('')
+  const [monthFilter, setMonthFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState('all')
 
   useEffect(() => { if (propertyId) { loadInvoices(); loadTenants() } }, [propertyId])
 
@@ -82,6 +90,7 @@ export default function InvoiceManager({ propertyId }) {
         other_charges: chargeTotal,
         discount: 0,
         total_amount: baseRent + chargeTotal,
+        amount_paid: 0,
         status: 'pending',
         due_date: dueStr,
       }).select().single()
@@ -108,7 +117,7 @@ export default function InvoiceManager({ propertyId }) {
 
     const { data: monthInvoices } = await supabase
       .from('invoices')
-      .select('id, tenant_id, other_charges, total_amount, status')
+      .select('id, tenant_id, other_charges, total_amount, amount_paid')
       .eq('property_id', propertyId)
       .eq('billing_month', monthStr)
 
@@ -117,15 +126,14 @@ export default function InvoiceManager({ propertyId }) {
       const mine = unlinked.filter(c => c.tenant_id === inv.tenant_id)
       if (mine.length === 0) continue
       const sum = mine.reduce((s, c) => s + c.amount, 0)
+      const newTotal = Number(inv.total_amount) + sum
+      const paidSoFar = Number(inv.amount_paid || 0)
 
-      // If the invoice was already paid, the new charges are still owed, so it goes back to pending
-      const update = {
+      const { error } = await supabase.from('invoices').update({
         other_charges: (inv.other_charges || 0) + sum,
-        total_amount: inv.total_amount + sum,
-      }
-      if (inv.status === 'paid') update.status = 'pending'
-
-      const { error } = await supabase.from('invoices').update(update).eq('id', inv.id)
+        total_amount: newTotal,
+        status: paidSoFar >= newTotal ? 'paid' : 'pending',
+      }).eq('id', inv.id)
       if (error) continue
 
       await supabase.from('extra_charges')
@@ -141,21 +149,25 @@ export default function InvoiceManager({ propertyId }) {
     loadInvoices()
   }
 
-  async function markPending(inv) {
-    const name = inv.tenants?.full_name
-    if (!confirm(`Mark ${name}'s invoice as pending? Only do this if the full amount was not received.`)) return
-    setBusy(true)
-    setMsg('')
-    const { error } = await supabase
-      .from('invoices')
-      .update({ status: 'pending', paid_at: null })
-      .eq('id', inv.id)
-    setMsg(error ? `Could not update: ${error.message}` : `✓ ${name}'s invoice is now pending`)
-    setBusy(false)
-    loadInvoices()
-  }
+  // Filters
+  const months = [...new Set(invoices.map(i => i.billing_month))].sort().reverse()
+  const filtered = invoices.filter(inv => {
+    if (monthFilter !== 'all' && inv.billing_month !== monthFilter) return false
+    if (statusFilter !== 'all' && inv.status !== statusFilter) return false
+    if (search && !(inv.tenants?.full_name || '').toLowerCase().includes(search.toLowerCase())) return false
+    return true
+  })
 
-  const statusColors = {
+  // Totals for the rows currently shown
+  const totals = filtered.reduce((t, inv) => {
+    const paid = Number(inv.amount_paid || 0)
+    t.billed += Number(inv.total_amount || 0)
+    t.paid += paid
+    t.balance += Math.max(0, Number(inv.total_amount || 0) - paid)
+    return t
+  }, { billed: 0, paid: 0, balance: 0 })
+
+  const statusStyle = {
     pending: { bg: '#FAEEDA', color: '#854F0B' },
     paid: { bg: '#EAF3DE', color: '#27500A' },
     overdue: { bg: '#FCEBEB', color: '#791F1F' },
@@ -167,47 +179,92 @@ export default function InvoiceManager({ propertyId }) {
       <div style={styles.headerRow}>
         <div>
           <h3 style={styles.title}>Invoices</h3>
-          {msg && <p style={{ fontSize: 13, color: '#1D9E75', margin: '2px 0 0' }}>{msg}</p>}
+          {msg && <p style={styles.msg}>{msg}</p>}
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button onClick={applyCharges} disabled={busy || invoices.length === 0} style={styles.secondaryBtnSmall}>
+          <button onClick={applyCharges} disabled={busy || invoices.length === 0} style={styles.secondaryBtn}>
             Apply charges
           </button>
-          <button onClick={generateInvoices} disabled={busy || tenants.length === 0} style={styles.primaryBtnSmall}>
+          <button onClick={generateInvoices} disabled={busy || tenants.length === 0} style={styles.primaryBtn}>
             {busy ? 'Working...' : '+ Generate this month'}
           </button>
         </div>
       </div>
 
-      {loading ? <p style={{ color: '#666', fontSize: 14 }}>Loading...</p> :
-        invoices.length === 0 ? <p style={{ color: '#666', fontSize: 14 }}>No invoices yet. Click "Generate this month" to create invoices for all active tenants.</p> : (
-        <div style={styles.list}>
-          {invoices.map(inv => {
-            const sc = statusColors[inv.status] || statusColors.pending
-            return (
-              <div key={inv.id} style={styles.row}>
-                <div style={{ flex: 1 }}>
-                  <p style={styles.name}>{inv.tenants?.full_name}</p>
-                  <p style={styles.sub}>
-                    {new Date(inv.billing_month).toLocaleString('en-IN', { month: 'long', year: 'numeric' })} · Due {new Date(inv.due_date).toLocaleDateString('en-IN')}
-                    {inv.other_charges > 0 && ` · incl. ₹${inv.other_charges.toLocaleString('en-IN')} charges`}
-                  </p>
-                  {inv.status === 'paid' && inv.paid_at && (
-                    <p style={styles.paidOn}>
-                      Paid on {new Date(inv.paid_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                    </p>
-                  )}
-                </div>
-                <span style={{ fontSize: 14, fontWeight: 500 }}>₹{inv.total_amount.toLocaleString('en-IN')}</span>
-                <span style={{ ...styles.badge, background: sc.bg, color: sc.color }}>{inv.status}</span>
-                {inv.status === 'paid' && (
-                  <button onClick={() => markPending(inv)} disabled={busy} style={styles.markPendingBtn}>
-                    Mark pending
-                  </button>
-                )}
-              </div>
-            )
-          })}
+      {/* Filters */}
+      <div style={styles.filterBar}>
+        <input
+          placeholder="Search tenant name"
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          style={styles.search}
+        />
+        <select value={monthFilter} onChange={e => setMonthFilter(e.target.value)} style={styles.select}>
+          <option value="all">All months</option>
+          {months.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
+        </select>
+        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={styles.select}>
+          <option value="all">All statuses</option>
+          <option value="pending">Pending</option>
+          <option value="paid">Paid</option>
+          <option value="overdue">Overdue</option>
+          <option value="waived">Waived</option>
+        </select>
+        <span style={styles.count}>Showing {filtered.length} of {invoices.length}</span>
+      </div>
+
+      {/* Totals for the rows shown */}
+      <div style={styles.summary}>
+        <div style={styles.summaryItem}><span style={styles.summaryLabel}>Billed</span><span style={styles.summaryVal}>{rupees(totals.billed)}</span></div>
+        <div style={styles.summaryItem}><span style={styles.summaryLabel}>Collected</span><span style={{ ...styles.summaryVal, color: '#27500A' }}>{rupees(totals.paid)}</span></div>
+        <div style={styles.summaryItem}><span style={styles.summaryLabel}>Balance due</span><span style={{ ...styles.summaryVal, color: totals.balance > 0 ? '#B45309' : '#111827' }}>{rupees(totals.balance)}</span></div>
+      </div>
+
+      {loading ? <p style={styles.muted}>Loading...</p> :
+        invoices.length === 0 ? <p style={styles.muted}>No invoices yet. Click "Generate this month" to create invoices for all active tenants.</p> :
+        filtered.length === 0 ? <p style={styles.muted}>No invoices match these filters.</p> : (
+        <div style={styles.tableWrap}>
+          <table style={styles.table}>
+            <thead>
+              <tr>
+                <th style={styles.th}>Tenant</th>
+                <th style={styles.th}>Month</th>
+                <th style={styles.th}>Due</th>
+                <th style={{ ...styles.th, textAlign: 'right' }}>Rent</th>
+                <th style={{ ...styles.th, textAlign: 'right' }}>Charges</th>
+                <th style={{ ...styles.th, textAlign: 'right' }}>Total</th>
+                <th style={{ ...styles.th, textAlign: 'right' }}>Paid</th>
+                <th style={{ ...styles.th, textAlign: 'right' }}>Balance</th>
+                <th style={styles.th}>Status</th>
+                <th style={styles.th}>Paid on</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map(inv => {
+                const paid = Number(inv.amount_paid || 0)
+                const balance = Math.max(0, Number(inv.total_amount) - paid)
+                const sc = statusStyle[inv.status] || statusStyle.pending
+                return (
+                  <tr key={inv.id} style={styles.tr}>
+                    <td style={{ ...styles.td, fontWeight: 500 }}>{inv.tenants?.full_name}</td>
+                    <td style={styles.td}>{monthLabel(inv.billing_month)}</td>
+                    <td style={styles.td}>{dateLabel(inv.due_date)}</td>
+                    <td style={{ ...styles.td, textAlign: 'right' }}>{rupees(inv.base_rent)}</td>
+                    <td style={{ ...styles.td, textAlign: 'right' }}>{rupees(inv.other_charges)}</td>
+                    <td style={{ ...styles.td, textAlign: 'right', fontWeight: 600 }}>{rupees(inv.total_amount)}</td>
+                    <td style={{ ...styles.td, textAlign: 'right' }}>{rupees(paid)}</td>
+                    <td style={{ ...styles.td, textAlign: 'right', color: balance > 0 ? '#B45309' : '#6B7280', fontWeight: balance > 0 ? 600 : 400 }}>{rupees(balance)}</td>
+                    <td style={styles.td}>
+                      <span style={{ ...styles.badge, background: sc.bg, color: sc.color }}>{inv.status}</span>
+                    </td>
+                    <td style={{ ...styles.td, color: '#6B7280' }}>
+                      {inv.status === 'paid' && inv.paid_at ? dateLabel(inv.paid_at) : '—'}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
         </div>
       )}
     </div>
@@ -215,15 +272,24 @@ export default function InvoiceManager({ propertyId }) {
 }
 
 const styles = {
-  headerRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 },
-  title: { fontSize: 16, fontWeight: 600, margin: 0 },
-  primaryBtnSmall: { padding: '7px 14px', fontSize: 13, fontWeight: 500, borderRadius: 8, border: 'none', background: '#1D9E75', color: 'white', cursor: 'pointer' },
-  secondaryBtnSmall: { padding: '7px 14px', fontSize: 13, fontWeight: 500, borderRadius: 8, border: '1px solid #ddd', background: 'white', color: '#333', cursor: 'pointer' },
-  list: { background: 'white', borderRadius: 10, overflow: 'hidden' },
-  row: { display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px', borderBottom: '1px solid #f0f0f0' },
-  name: { margin: 0, fontSize: 14, fontWeight: 500 },
-  sub: { margin: '2px 0 0', fontSize: 12, color: '#666' },
-  paidOn: { margin: '2px 0 0', fontSize: 12, color: '#27500A' },
-  badge: { fontSize: 11, padding: '3px 8px', borderRadius: 99, fontWeight: 500, textTransform: 'capitalize' },
-  markPendingBtn: { fontSize: 12, padding: '5px 10px', borderRadius: 8, border: '1px solid #F5C77E', background: '#FFF8EB', color: '#854F0B', cursor: 'pointer', whiteSpace: 'nowrap' },
+  headerRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14, flexWrap: 'wrap', gap: 10 },
+  title: { fontSize: 18, fontWeight: 600, margin: 0, color: '#111827' },
+  msg: { fontSize: 13, color: '#1D9E75', margin: '4px 0 0' },
+  primaryBtn: { padding: '9px 16px', fontSize: 13, fontWeight: 600, borderRadius: 10, border: 'none', background: '#1D9E75', color: 'white', cursor: 'pointer' },
+  secondaryBtn: { padding: '9px 16px', fontSize: 13, fontWeight: 500, borderRadius: 10, border: '1px solid #D1D5DB', background: 'white', color: '#374151', cursor: 'pointer' },
+  filterBar: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 },
+  search: { padding: '9px 12px', fontSize: 13, borderRadius: 10, border: '1px solid #D1D5DB', minWidth: 220, outline: 'none' },
+  select: { padding: '9px 12px', fontSize: 13, borderRadius: 10, border: '1px solid #D1D5DB', background: 'white' },
+  count: { fontSize: 12, color: '#6B7280', marginLeft: 'auto' },
+  summary: { display: 'flex', gap: 12, marginBottom: 12, flexWrap: 'wrap' },
+  summaryItem: { background: 'white', border: '1px solid #E5E7EB', borderRadius: 12, padding: '10px 16px', display: 'flex', flexDirection: 'column', gap: 2, minWidth: 150 },
+  summaryLabel: { fontSize: 11, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.04em', fontWeight: 600 },
+  summaryVal: { fontSize: 18, fontWeight: 700, color: '#111827' },
+  muted: { color: '#6B7280', fontSize: 14 },
+  tableWrap: { background: 'white', border: '1px solid #E5E7EB', borderRadius: 12, overflowX: 'auto' },
+  table: { width: '100%', borderCollapse: 'collapse', fontSize: 13, minWidth: 900 },
+  th: { textAlign: 'left', padding: '10px 12px', background: '#F9FAFB', color: '#6B7280', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em', fontWeight: 600, borderBottom: '1px solid #E5E7EB', position: 'sticky', top: 0, whiteSpace: 'nowrap' },
+  tr: { borderBottom: '1px solid #F3F4F6' },
+  td: { padding: '10px 12px', color: '#111827', whiteSpace: 'nowrap' },
+  badge: { fontSize: 11, padding: '3px 9px', borderRadius: 99, fontWeight: 600, textTransform: 'capitalize' },
 }

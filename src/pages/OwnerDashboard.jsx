@@ -67,14 +67,15 @@ export default function OwnerDashboard() {
     else setLoading(false)
   }
 
-  async function loadStats(propertyId) {
+   async function loadStats(propertyId) {
     setLoading(true)
     const { data: rooms } = await supabase.from('rooms').select('total_beds').eq('property_id', propertyId)
     const { data: tenants } = await supabase.from('tenants').select('id').eq('property_id', propertyId).eq('status', 'active')
-    const { data: pending } = await supabase.from('invoices').select('total_amount').eq('property_id', propertyId).in('status', ['pending', 'overdue'])
+    const { data: pending } = await supabase.from('invoices').select('total_amount, amount_paid').eq('property_id', propertyId).in('status', ['pending', 'overdue'])
     const totalBeds = (rooms || []).reduce((s, r) => s + r.total_beds, 0)
     const occupiedBeds = (tenants || []).length
-    const pendingAmount = (pending || []).reduce((s, i) => s + i.total_amount, 0)
+    // Count only what is still owed on each invoice
+    const pendingAmount = (pending || []).reduce((s, i) => s + Math.max(0, Number(i.total_amount) - Number(i.amount_paid || 0)), 0)
     setStats({ totalRooms: (rooms || []).length, occupiedBeds, totalBeds, pendingAmount })
     setLoading(false)
   }

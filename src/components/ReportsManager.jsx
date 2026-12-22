@@ -1,459 +1,468 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 
-const PERIODS = ['daily', 'weekly', 'monthly', 'yearly']
+const TABS = [
+  { key: 'summary', label: 'Summary' },
+  { key: 'rent', label: 'Rent' },
+  { key: 'payments', label: 'Payments' },
+  { key: 'maintenance', label: 'Maintenance' },
+  { key: 'charges', label: 'Charges' },
+  { key: 'overdue', label: 'Overdue' },
+]
 
-function getDateRange(period, anchor) {
-  const d = anchor ? new Date(anchor) : new Date()
-  let from, to
-  if (period === 'daily') {
-    from = new Date(d); from.setHours(0,0,0,0)
-    to   = new Date(d); to.setHours(23,59,59,999)
-  } else if (period === 'weekly') {
-    const day = d.getDay()
-    from = new Date(d); from.setDate(d.getDate() - day); from.setHours(0,0,0,0)
-    to   = new Date(from); to.setDate(from.getDate() + 6); to.setHours(23,59,59,999)
-  } else if (period === 'monthly') {
-    from = new Date(d.getFullYear(), d.getMonth(), 1)
-    to   = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59)
-  } else {
-    from = new Date(d.getFullYear(), 0, 1)
-    to   = new Date(d.getFullYear(), 11, 31, 23, 59, 59)
-  }
-  return { from, to }
+const BADGE = {
+  paid: { bg: '#EAF3DE', color: '#27500A' },
+  pending: { bg: '#FAEEDA', color: '#854F0B' },
+  overdue: { bg: '#FCEBEB', color: '#791F1F' },
+  waived: { bg: '#F1EFE8', color: '#555' },
 }
 
-function fmt(n) { return '₹' + (n || 0).toLocaleString('en-IN') }
-function pct(a, b) { return b > 0 ? Math.round(a / b * 100) : 0 }
+const pad = n => String(n).padStart(2, '0')
+const toDateStr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+const todayStr = () => toDateStr(new Date())
+const rupees = n => `₹${Number(n || 0).toLocaleString('en-IN')}`
+const dateLabel = s => s
+  ? new Date(s.length === 10 ? s + 'T00:00:00' : s).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+  : '—'
+const monthLabel = s => new Date(s + 'T00:00:00').toLocaleString('en-IN', { month: 'short', year: 'numeric' })
+const balanceOf = i => Math.max(0, Number(i.total_amount || 0) - Number(i.amount_paid || 0))
+const daysLate = due => Math.max(0, Math.floor((new Date(todayStr() + 'T00:00:00') - new Date(due + 'T00:00:00')) / 86400000))
+const sum = (arr, f) => arr.reduce((s, x) => s + Number(f(x) || 0), 0)
+
+function computeRange({ mode, month, year, customFrom, customTo }) {
+  if (mode === 'yearly') return { start: `${year}-01-01`, end: `${year}-12-31`, label: `Year ${year}` }
+  if (mode === 'custom') return { start: customFrom, end: customTo, label: `${dateLabel(customFrom)} to ${dateLabel(customTo)}` }
+  const [y, m] = month.split('-').map(Number)
+  const last = new Date(y, m, 0).getDate()
+  return {
+    start: `${month}-01`,
+    end: `${month}-${pad(last)}`,
+    label: new Date(y, m - 1, 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' }),
+  }
+}
+
+function summaryRows(stats) {
+  return [
+    { label: 'Rent billed', value: stats.billed },
+    { label: 'Collected (rent + charges)', value: stats.collected },
+    { label: 'Still due', value: stats.balance },
+    { label: 'Extra charges billed', value: stats.extra },
+    { label: 'Maintenance cost', value: stats.maintenanceCost },
+    { label: 'Net (collected minus maintenance)', value: stats.net },
+    { label: 'Advance from new tenants', value: stats.advance },
+  ]
+}
+
+function buildTable(tab, report, search, statusFilter) {
+  if (!report) return { columns: [], rows: [] }
+  const q = search.trim().toLowerCase()
+  const byText = text => !q || (text || '').toLowerCase().includes(q)
+
+  if (tab === 'summary') {
+    return {
+      columns: [
+        { label: 'Item', value: r => r.label },
+        { label: 'Amount', value: r => r.value, money: true },
+      ],
+      rows: summaryRows(report.stats),
+    }
+  }
+
+  if (tab === 'rent') {
+    const rows = report.invoices
+      .filter(i => (statusFilter === 'all' || i.status === statusFilter) && byText(i.tenants?.full_name))
+      .sort((a, b) => (a.tenants?.full_name || '').localeCompare(b.tenants?.full_name || ''))
+    return {
+      columns: [
+        { label: 'Tenant', value: i => i.tenants?.full_name || '', bold: true },
+        { label: 'Room', value: i => i.tenants?.rooms?.room_number || '' },
+        { label: 'Month', value: i => monthLabel(i.billing_month) },
+        { label: 'Due', value: i => dateLabel(i.due_date) },
+        { label: 'Total', value: i => Number(i.total_amount || 0), money: true },
+        { label: 'Paid', value: i => Number(i.amount_paid || 0), money: true },
+        { label: 'Balance', value: balanceOf, money: true, highlight: true },
+        { label: 'Status', value: i => i.status, badge: true },
+      ],
+      rows,
+    }
+  }
+
+  if (tab === 'payments') {
+    const rows = report.payments
+      .filter(p => byText(p.tenants?.full_name))
+      .sort((a, b) => new Date(b.paid_at) - new Date(a.paid_at))
+    return {
+      columns: [
+        { label: 'Date', value: p => dateLabel(p.paid_at) },
+        { label: 'Tenant', value: p => p.tenants?.full_name || '', bold: true },
+        { label: 'Mode', value: p => p.payment_mode || '' },
+        { label: 'Amount', value: p => Number(p.amount || 0), money: true },
+        { label: 'Reference', value: p => p.razorpay_payment_id || 'Cash / manual' },
+      ],
+      rows,
+    }
+  }
+
+  if (tab === 'maintenance') {
+    const rows = report.maintenance
+      .filter(m => byText(m.title))
+      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+    return {
+      columns: [
+        { label: 'Raised', value: m => dateLabel(m.created_at) },
+        { label: 'Issue', value: m => m.title || '', bold: true },
+        { label: 'Category', value: m => m.category || 'other' },
+        { label: 'Status', value: m => (m.status || '').replace('_', ' ') },
+        { label: 'Cost', value: m => Number(m.cost_spent || 0), money: true },
+      ],
+      rows,
+    }
+  }
+
+  if (tab === 'charges') {
+    const rows = report.extras
+      .filter(c => byText(c.tenants?.full_name))
+      .sort((a, b) => (a.tenants?.full_name || '').localeCompare(b.tenants?.full_name || ''))
+    return {
+      columns: [
+        { label: 'Month', value: c => monthLabel(c.billing_month) },
+        { label: 'Tenant', value: c => c.tenants?.full_name || '', bold: true },
+        { label: 'Charge', value: c => c.label || '' },
+        { label: 'Notes', value: c => c.notes || '' },
+        { label: 'Amount', value: c => Number(c.amount || 0), money: true },
+      ],
+      rows,
+    }
+  }
+
+  // overdue: invoices in this period with money still owed past the due date
+  const rows = report.invoices
+    .filter(i => balanceOf(i) > 0 && i.due_date < report.today && byText(i.tenants?.full_name))
+    .sort((a, b) => balanceOf(b) - balanceOf(a))
+  return {
+    columns: [
+      { label: 'Tenant', value: i => i.tenants?.full_name || '', bold: true },
+      { label: 'Room', value: i => i.tenants?.rooms?.room_number || '' },
+      { label: 'Month', value: i => monthLabel(i.billing_month) },
+      { label: 'Due', value: i => dateLabel(i.due_date) },
+      { label: 'Days late', value: i => daysLate(i.due_date) },
+      { label: 'Balance', value: balanceOf, money: true, highlight: true },
+    ],
+    rows,
+  }
+}
+
+function renderCell(col, row) {
+  const v = col.value(row)
+  if (col.money) return rupees(v)
+  if (col.badge) {
+    const b = BADGE[v] || { bg: '#F3F4F6', color: '#444' }
+    return <span style={{ ...styles.badge, background: b.bg, color: b.color }}>{v}</span>
+  }
+  return v
+}
+
+function exportCsv(columns, rows, filename) {
+  const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`
+  const lines = [
+    columns.map(c => esc(c.label)).join(','),
+    ...rows.map(r => columns.map(c => esc(c.value(r))).join(',')),
+  ]
+  const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
 
 export default function ReportsManager({ propertyId }) {
-  const [period, setPeriod]     = useState('monthly')
-  const [anchor, setAnchor]     = useState(() => new Date().toISOString().slice(0, 10))
-  const [data, setData]         = useState(null)
-  const [loading, setLoading]   = useState(true)
-  const [activeSection, setActiveSection] = useState('overview')
+  const [mode, setMode] = useState('monthly')
+  const [month, setMonth] = useState(() => todayStr().slice(0, 7))
+  const [year, setYear] = useState(() => new Date().getFullYear())
+  const [customFrom, setCustomFrom] = useState(() => {
+    const d = new Date()
+    return toDateStr(new Date(d.getFullYear(), d.getMonth(), 1))
+  })
+  const [customTo, setCustomTo] = useState(() => todayStr())
 
-  useEffect(() => { if (propertyId) loadReport() }, [propertyId, period, anchor])
+  const [tab, setTab] = useState('summary')
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
 
-  async function loadReport() {
+  const [propertyName, setPropertyName] = useState('')
+  const [report, setReport] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  const yearOptions = [0, 1, 2, 3].map(i => new Date().getFullYear() - i)
+  const range = useMemo(
+    () => computeRange({ mode, month, year, customFrom, customTo }),
+    [mode, month, year, customFrom, customTo]
+  )
+
+  useEffect(() => { if (propertyId) loadPropertyName() }, [propertyId])
+  useEffect(() => { if (propertyId) loadReport(range.start, range.end) }, [propertyId, range.start, range.end])
+
+  async function loadPropertyName() {
+    const { data } = await supabase.from('pg_properties').select('name').eq('id', propertyId).single()
+    setPropertyName(data?.name || '')
+  }
+
+  async function loadReport(start, end) {
     setLoading(true)
-    const { from, to } = getDateRange(period, anchor)
-    const fromStr = from.toISOString()
-    const toStr   = to.toISOString()
+    setError('')
+    const startIso = new Date(start + 'T00:00:00').toISOString()
+    const endIso = new Date(end + 'T23:59:59.999').toISOString()
 
-    // invoices in range
-    const { data: invoices } = await supabase
-      .from('invoices')
-      .select('*, tenants(full_name)')
-      .eq('property_id', propertyId)
-      .gte('created_at', fromStr).lte('created_at', toStr)
+    const [invRes, payRes, extRes, mtRes, joinRes, activeRes, roomRes] = await Promise.all([
+      supabase.from('invoices').select('*, tenants(full_name, rooms(room_number))')
+        .eq('property_id', propertyId).gte('billing_month', start).lte('billing_month', end),
+      supabase.from('payments').select('*, tenants(full_name)')
+        .eq('property_id', propertyId).eq('status', 'success').gte('paid_at', startIso).lte('paid_at', endIso),
+      supabase.from('extra_charges').select('*, tenants(full_name)')
+        .eq('property_id', propertyId).gte('billing_month', start).lte('billing_month', end),
+      supabase.from('maintenance_requests').select('*')
+        .eq('property_id', propertyId).gte('created_at', startIso).lte('created_at', endIso),
+      supabase.from('tenants').select('id, full_name, advance_amount, move_in_date, rooms(room_number)')
+        .eq('property_id', propertyId).gte('move_in_date', start).lte('move_in_date', end),
+      supabase.from('tenants').select('id').eq('property_id', propertyId).eq('status', 'active'),
+      supabase.from('rooms').select('total_beds').eq('property_id', propertyId),
+    ])
 
-    // payments in range
-    const { data: payments } = await supabase
-      .from('payments')
-      .select('*')
-      .eq('property_id', propertyId)
-      .eq('status', 'success')
-      .gte('paid_at', fromStr).lte('paid_at', toStr)
+    const failed = [invRes, payRes, extRes, mtRes, joinRes].find(r => r.error)
+    if (failed) setError(failed.error.message)
 
-    // maintenance in range
-    const { data: maintenance } = await supabase
-      .from('maintenance_requests')
-      .select('*')
-      .eq('property_id', propertyId)
-      .gte('created_at', fromStr).lte('created_at', toStr)
+    const invoices = invRes.data || []
+    const payments = payRes.data || []
+    const extras = extRes.data || []
+    const maintenance = mtRes.data || []
+    const joined = joinRes.data || []
+    const totalBeds = sum(roomRes.data || [], r => r.total_beds)
+    const occupied = (activeRes.data || []).length
 
-    // extra charges in range
-    const { data: extraCharges } = await supabase
-      .from('extra_charges')
-      .select('*, tenants(full_name)')
-      .eq('property_id', propertyId)
-      .gte('created_at', fromStr).lte('created_at', toStr)
+    const stats = {
+      billed: sum(invoices, i => i.total_amount),
+      collected: sum(payments, p => p.amount),
+      balance: sum(invoices, balanceOf),
+      extra: sum(extras, c => c.amount),
+      maintenanceCost: sum(maintenance, m => m.cost_spent),
+      advance: sum(joined, t => t.advance_amount),
+      occupied,
+      totalBeds,
+    }
+    stats.net = stats.collected - stats.maintenanceCost
 
-    // all tenants (for advance)
-    const { data: tenants } = await supabase
-      .from('tenants')
-      .select('id, full_name, advance_amount, move_in_date, rooms(room_number, base_rent)')
-      .eq('property_id', propertyId)
-      .gte('created_at', fromStr).lte('created_at', toStr)
-
-    // all active tenants for occupancy
-    const { data: activeTenants } = await supabase
-      .from('tenants').select('id').eq('property_id', propertyId).eq('status', 'active')
-
-    const { data: rooms } = await supabase
-      .from('rooms').select('total_beds').eq('property_id', propertyId)
-
-    // ── compute ──
-    const totalBeds      = (rooms || []).reduce((s, r) => s + r.total_beds, 0)
-    const occupied       = (activeTenants || []).length
-    const rentCollected  = (invoices || []).filter(i => i.status === 'paid').reduce((s, i) => s + i.total_amount, 0)
-    const rentPending    = (invoices || []).filter(i => i.status === 'pending' || i.status === 'overdue').reduce((s, i) => s + i.total_amount, 0)
-    const rentOverdue    = (invoices || []).filter(i => i.status === 'overdue').reduce((s, i) => s + i.total_amount, 0)
-    const maintenanceCost = (maintenance || []).reduce((s, m) => s + (m.cost_spent || 0), 0)
-    const extraTotal     = (extraCharges || []).reduce((s, c) => s + c.amount, 0)
-    const advanceCollected = (tenants || []).reduce((s, t) => s + (t.advance_amount || 0), 0)
-    const netIncome      = rentCollected + extraTotal - maintenanceCost
-
-    // maintenance by category
-    const maintenanceByCategory = (maintenance || []).reduce((acc, m) => {
-      const k = m.category || 'other'
-      if (!acc[k]) acc[k] = { count: 0, cost: 0 }
-      acc[k].count++
-      acc[k].cost += m.cost_spent || 0
-      return acc
-    }, {})
-
-    // top defaulters (tenants with overdue invoices)
-    const defaulters = (invoices || [])
-      .filter(i => i.status === 'overdue')
-      .reduce((acc, i) => {
-        const name = i.tenants?.full_name || 'Unknown'
-        if (!acc[name]) acc[name] = 0
-        acc[name] += i.total_amount
-        return acc
-      }, {})
-
-    // extra charges by label
-    const chargesByLabel = (extraCharges || []).reduce((acc, c) => {
-      if (!acc[c.label]) acc[c.label] = 0
-      acc[c.label] += c.amount
-      return acc
-    }, {})
-
-    // vacancy loss
-    const vacantBeds = totalBeds - occupied
-    const avgRent = occupied > 0
-      ? (invoices || []).filter(i => i.status === 'paid').reduce((s, i) => s + i.base_rent, 0) / Math.max(occupied, 1)
-      : 0
-    const daysInPeriod = Math.max(1, Math.round((to - from) / (1000 * 60 * 60 * 24)))
-    const vacancyLoss  = Math.round(vacantBeds * avgRent * daysInPeriod / 30)
-
-    setData({
-      from, to, totalBeds, occupied, occupancyPct: pct(occupied, totalBeds),
-      rentCollected, rentPending, rentOverdue,
-      maintenanceCost, extraTotal, advanceCollected, netIncome,
-      maintenanceByCategory, defaulters, chargesByLabel, vacancyLoss,
-      invoices: invoices || [], maintenance: maintenance || [],
-      extraCharges: extraCharges || [], tenants: tenants || [],
-    })
+    setReport({ invoices, payments, extras, maintenance, joined, stats, today: todayStr() })
     setLoading(false)
   }
 
-  function periodLabel() {
-    if (!data) return ''
-    const { from, to } = data
-    if (period === 'daily')   return from.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
-    if (period === 'weekly')  return `${from.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – ${to.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
-    if (period === 'monthly') return from.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
-    return from.getFullYear().toString()
+  const table = useMemo(
+    () => buildTable(tab, report, search, statusFilter),
+    [tab, report, search, statusFilter]
+  )
+
+  function handleExport() {
+    if (!report) return
+    exportCsv(table.columns, table.rows, `stayease-${tab}-${range.start}-to-${range.end}.csv`)
   }
 
-  function navPeriod(dir) {
-    const d = new Date(anchor)
-    if (period === 'daily')   d.setDate(d.getDate() + dir)
-    if (period === 'weekly')  d.setDate(d.getDate() + dir * 7)
-    if (period === 'monthly') d.setMonth(d.getMonth() + dir)
-    if (period === 'yearly')  d.setFullYear(d.getFullYear() + dir)
-    setAnchor(d.toISOString().slice(0, 10))
-  }
-
-  const sections = ['overview', 'rent', 'maintenance', 'charges', 'defaulters']
+  const stats = report?.stats
+  const overdueCount = report ? report.invoices.filter(i => balanceOf(i) > 0 && i.due_date < report.today).length : 0
+  const occupancyPct = stats && stats.totalBeds > 0 ? Math.round((stats.occupied / stats.totalBeds) * 100) : 0
+  const bars = stats ? [
+    { label: 'Collected', value: stats.collected, color: '#1D9E75' },
+    { label: 'Still due', value: stats.balance, color: '#EF9F27' },
+    { label: 'Maintenance', value: stats.maintenanceCost, color: '#D85A30' },
+  ] : []
+  const maxBar = Math.max(1, ...bars.map(b => b.value))
 
   return (
     <div>
-      {/* Header */}
-      <div style={styles.headerRow}>
-        <div>
-          <h3 style={styles.title}>Reports</h3>
-          <p style={styles.subtitle}>Financial summary for SSB Nilaya</p>
-        </div>
+      <div style={styles.header}>
+        <h3 style={styles.title}>Reports</h3>
+        <p style={styles.subtitle}>{propertyName || 'Your PG'}</p>
       </div>
 
-      {/* Period selector */}
-      <div style={styles.periodBar}>
-        <div style={styles.periodTabs}>
-          {PERIODS.map(p => (
-            <button key={p} onClick={() => setPeriod(p)}
-              style={{ ...styles.periodTab, ...(period === p ? styles.periodTabActive : {}) }}>
-              {p.charAt(0).toUpperCase() + p.slice(1)}
+      {/* Period filters */}
+      <div style={styles.filterCard}>
+        <div style={styles.segment}>
+          {[['monthly', 'Month'], ['yearly', 'Year'], ['custom', 'Custom dates']].map(([k, label]) => (
+            <button key={k} onClick={() => setMode(k)}
+              style={{ ...styles.segBtn, ...(mode === k ? styles.segBtnActive : {}) }}>
+              {label}
             </button>
           ))}
         </div>
-        <div style={styles.navRow}>
-          <button onClick={() => navPeriod(-1)} style={styles.navBtn}>‹</button>
-          <span style={styles.periodLabel}>{periodLabel()}</span>
-          <button onClick={() => navPeriod(1)} style={styles.navBtn}>›</button>
-          <input type="date" value={anchor} onChange={e => setAnchor(e.target.value)} style={styles.datePicker} />
-        </div>
+
+        {mode === 'monthly' && (
+          <input type="month" value={month}
+            onChange={e => { if (e.target.value) setMonth(e.target.value) }} style={styles.input} />
+        )}
+
+        {mode === 'yearly' && (
+          <select value={year} onChange={e => setYear(Number(e.target.value))} style={styles.input}>
+            {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
+          </select>
+        )}
+
+        {mode === 'custom' && (
+          <>
+            <input type="date" value={customFrom} onChange={e => setCustomFrom(e.target.value)} style={styles.input} />
+            <span style={styles.muted}>to</span>
+            <input type="date" value={customTo} onChange={e => setCustomTo(e.target.value)} style={styles.input} />
+          </>
+        )}
+
+        <button onClick={handleExport} disabled={!report} style={styles.exportBtn}>⬇ Export CSV</button>
       </div>
 
-      {/* Section tabs */}
-      <div style={styles.sectionTabs}>
-        {sections.map(s => (
-          <button key={s} onClick={() => setActiveSection(s)}
-            style={{ ...styles.sectionTab, ...(activeSection === s ? styles.sectionTabActive : {}) }}>
-            {s.charAt(0).toUpperCase() + s.slice(1)}
+      <p style={styles.rangeLabel}>{range.label}</p>
+
+      {/* Tabs */}
+      <div style={styles.tabs}>
+        {TABS.map(t => (
+          <button key={t.key} onClick={() => { setTab(t.key); setSearch(''); setStatusFilter('all') }}
+            style={{ ...styles.tab, ...(tab === t.key ? styles.tabActive : {}) }}>
+            {t.label}
           </button>
         ))}
       </div>
 
-      {loading ? <p style={{ color: '#666', fontSize: 14, padding: '20px 0' }}>Loading report...</p> : !data ? null : (
-        <div style={{ marginTop: 16 }}>
+      {error && <p style={styles.error}>Could not load everything: {error}</p>}
 
-          {/* Overview */}
-          {activeSection === 'overview' && (
+      {loading ? <p style={styles.muted}>Loading report…</p> : !report ? null : (
+        <>
+          {tab === 'summary' && (
             <>
-              <div style={styles.statsGrid}>
-                <div style={styles.statCard}>
-                  <p style={styles.statLabel}>Occupancy</p>
-                  <p style={styles.statVal}>{data.occupancyPct}%</p>
-                  <p style={styles.statSub}>{data.occupied}/{data.totalBeds} beds</p>
-                </div>
-                <div style={{ ...styles.statCard, background: '#EAF3DE' }}>
-                  <p style={styles.statLabel}>Rent collected</p>
-                  <p style={{ ...styles.statVal, color: '#27500A' }}>{fmt(data.rentCollected)}</p>
-                </div>
-                <div style={{ ...styles.statCard, background: data.rentPending > 0 ? '#FAEEDA' : undefined }}>
-                  <p style={styles.statLabel}>Rent pending</p>
-                  <p style={{ ...styles.statVal, color: data.rentPending > 0 ? '#854F0B' : undefined }}>{fmt(data.rentPending)}</p>
-                </div>
-                <div style={{ ...styles.statCard, background: '#FCEBEB' }}>
-                  <p style={styles.statLabel}>Maintenance cost</p>
-                  <p style={{ ...styles.statVal, color: '#791F1F' }}>{fmt(data.maintenanceCost)}</p>
-                </div>
-                <div style={styles.statCard}>
-                  <p style={styles.statLabel}>Extra charges</p>
-                  <p style={styles.statVal}>{fmt(data.extraTotal)}</p>
-                </div>
-                <div style={styles.statCard}>
-                  <p style={styles.statLabel}>Advance collected</p>
-                  <p style={styles.statVal}>{fmt(data.advanceCollected)}</p>
-                </div>
-                <div style={{ ...styles.statCard, background: data.vacancyLoss > 0 ? '#FFF3CD' : undefined }}>
-                  <p style={styles.statLabel}>Vacancy loss</p>
-                  <p style={{ ...styles.statVal, color: data.vacancyLoss > 0 ? '#856404' : undefined }}>{fmt(data.vacancyLoss)}</p>
-                  <p style={styles.statSub}>{data.totalBeds - data.occupied} empty bed{data.totalBeds - data.occupied !== 1 ? 's' : ''}</p>
-                </div>
-                <div style={{ ...styles.statCard, background: data.netIncome > 0 ? '#EAF3DE' : '#FCEBEB', gridColumn: 'span 1' }}>
-                  <p style={styles.statLabel}>Net income</p>
-                  <p style={{ ...styles.statVal, color: data.netIncome > 0 ? '#27500A' : '#791F1F' }}>{fmt(data.netIncome)}</p>
-                  <p style={styles.statSub}>Rent + charges − maintenance</p>
-                </div>
-              </div>
-
-              {/* Net income bar */}
-              <div style={styles.card}>
-                <p style={styles.cardTitle}>Income vs expense breakdown</p>
+              <div style={styles.cards}>
                 {[
-                  { label: 'Rent collected', val: data.rentCollected, color: '#1D9E75' },
-                  { label: 'Extra charges',  val: data.extraTotal,    color: '#2D86C5' },
-                  { label: 'Maintenance cost', val: data.maintenanceCost, color: '#D85A30' },
-                  { label: 'Rent pending',   val: data.rentPending,   color: '#EF9F27' },
-                ].map(row => {
-                  const max = Math.max(data.rentCollected + data.extraTotal, data.maintenanceCost + data.rentPending, 1)
-                  return (
-                    <div key={row.label} style={styles.barRow}>
-                      <span style={styles.barLabel}>{row.label}</span>
-                      <div style={styles.barTrack}>
-                        <div style={{ width: `${(row.val / max) * 100}%`, background: row.color, height: '100%', borderRadius: 3, minWidth: row.val > 0 ? 4 : 0 }} />
-                      </div>
-                      <span style={styles.barAmt}>{fmt(row.val)}</span>
+                  { label: 'Rent billed', value: rupees(stats.billed), sub: `${report.invoices.length} invoices` },
+                  { label: 'Collected', value: rupees(stats.collected), sub: `${report.payments.length} payments`, color: '#27500A' },
+                  { label: 'Still due', value: rupees(stats.balance), sub: `${overdueCount} overdue`, color: stats.balance > 0 ? '#B45309' : undefined },
+                  { label: 'Extra charges', value: rupees(stats.extra), sub: `${report.extras.length} charges` },
+                  { label: 'Maintenance cost', value: rupees(stats.maintenanceCost), sub: `${report.maintenance.length} requests`, color: '#791F1F' },
+                  { label: 'Net', value: rupees(stats.net), sub: 'Collected minus maintenance', color: stats.net >= 0 ? '#27500A' : '#791F1F' },
+                  { label: 'Advance received', value: rupees(stats.advance), sub: `${report.joined.length} new tenants` },
+                  { label: 'Occupancy now', value: `${occupancyPct}%`, sub: `${stats.occupied} of ${stats.totalBeds} beds` },
+                ].map(c => (
+                  <div key={c.label} style={styles.card}>
+                    <p style={styles.cardLabel}>{c.label}</p>
+                    <p style={{ ...styles.cardVal, color: c.color || '#111827' }}>{c.value}</p>
+                    <p style={styles.cardSub}>{c.sub}</p>
+                  </div>
+                ))}
+              </div>
+
+              <div style={styles.panel}>
+                <p style={styles.panelTitle}>Where the money went</p>
+                {bars.map(b => (
+                  <div key={b.label} style={styles.barRow}>
+                    <span style={styles.barLabel}>{b.label}</span>
+                    <div style={styles.barTrack}>
+                      <div style={{ width: `${(b.value / maxBar) * 100}%`, height: '100%', background: b.color, borderRadius: 6 }} />
                     </div>
-                  )
-                })}
+                    <span style={styles.barVal}>{rupees(b.value)}</span>
+                  </div>
+                ))}
               </div>
             </>
           )}
 
-          {/* Rent detail */}
-          {activeSection === 'rent' && (
-            <div style={styles.card}>
-              <p style={styles.cardTitle}>Invoice details</p>
-              {data.invoices.length === 0 ? <p style={styles.empty}>No invoices in this period.</p> : (
-                data.invoices.map(inv => {
-                  const colors = { paid: { bg: '#EAF3DE', color: '#27500A' }, pending: { bg: '#FAEEDA', color: '#854F0B' }, overdue: { bg: '#FCEBEB', color: '#791F1F' } }
-                  const c = colors[inv.status] || colors.pending
-                  return (
-                    <div key={inv.id} style={styles.listRow}>
-                      <div style={{ flex: 1 }}>
-                        <p style={styles.rowName}>{inv.tenants?.full_name}</p>
-                        <p style={styles.rowSub}>{new Date(inv.billing_month).toLocaleString('en-IN', { month: 'long', year: 'numeric' })}</p>
-                      </div>
-                      <span style={{ ...styles.badge, background: c.bg, color: c.color }}>{inv.status}</span>
-                      <span style={styles.rowAmt}>{fmt(inv.total_amount)}</span>
-                    </div>
-                  )
-                })
-              )}
-            </div>
-          )}
-
-          {/* Maintenance detail */}
-          {activeSection === 'maintenance' && (
+          {tab !== 'summary' && (
             <>
-              <div style={styles.statsGrid}>
-                <div style={styles.statCard}>
-                  <p style={styles.statLabel}>Total requests</p>
-                  <p style={styles.statVal}>{data.maintenance.length}</p>
-                </div>
-                <div style={{ ...styles.statCard, background: '#FCEBEB' }}>
-                  <p style={styles.statLabel}>Total cost</p>
-                  <p style={{ ...styles.statVal, color: '#791F1F' }}>{fmt(data.maintenanceCost)}</p>
-                </div>
-                <div style={styles.statCard}>
-                  <p style={styles.statLabel}>Resolved</p>
-                  <p style={styles.statVal}>{data.maintenance.filter(m => m.status === 'resolved' || m.status === 'closed').length}</p>
-                </div>
-              </div>
-
-              {/* By category */}
-              {Object.keys(data.maintenanceByCategory).length > 0 && (
-                <div style={styles.card}>
-                  <p style={styles.cardTitle}>By category</p>
-                  {Object.entries(data.maintenanceByCategory)
-                    .sort((a, b) => b[1].cost - a[1].cost)
-                    .map(([cat, info]) => (
-                      <div key={cat} style={styles.listRow}>
-                        <span style={{ flex: 1, fontSize: 14, textTransform: 'capitalize' }}>{cat}</span>
-                        <span style={styles.rowSub}>{info.count} request{info.count !== 1 ? 's' : ''}</span>
-                        <span style={{ ...styles.rowAmt, color: info.cost > 0 ? '#791F1F' : '#999' }}>{info.cost > 0 ? fmt(info.cost) : '₹0'}</span>
-                      </div>
-                    ))
-                  }
-                </div>
-              )}
-
-              {/* Individual requests with cost */}
-              <div style={styles.card}>
-                <p style={styles.cardTitle}>All requests</p>
-                {data.maintenance.length === 0 ? <p style={styles.empty}>No maintenance requests in this period.</p> :
-                  data.maintenance.map(m => (
-                    <div key={m.id} style={styles.listRow}>
-                      <div style={{ flex: 1 }}>
-                        <p style={styles.rowName}>{m.title}</p>
-                        <p style={styles.rowSub}>{m.category} · {m.status.replace('_', ' ')} · {new Date(m.created_at).toLocaleDateString('en-IN')}</p>
-                      </div>
-                      <span style={{ ...styles.rowAmt, color: m.cost_spent > 0 ? '#791F1F' : '#999' }}>
-                        {m.cost_spent > 0 ? fmt(m.cost_spent) : '—'}
-                      </span>
-                    </div>
-                  ))
-                }
-              </div>
-            </>
-          )}
-
-          {/* Extra charges detail */}
-          {activeSection === 'charges' && (
-            <>
-              <div style={styles.card}>
-                <p style={styles.cardTitle}>Charges by type</p>
-                {Object.keys(data.chargesByLabel).length === 0 ? <p style={styles.empty}>No extra charges in this period.</p> :
-                  Object.entries(data.chargesByLabel)
-                    .sort((a, b) => b[1] - a[1])
-                    .map(([label, total]) => (
-                      <div key={label} style={styles.listRow}>
-                        <span style={{ flex: 1, fontSize: 14 }}>{label}</span>
-                        <span style={styles.rowAmt}>{fmt(total)}</span>
-                      </div>
-                    ))
-                }
-              </div>
-              <div style={styles.card}>
-                <p style={styles.cardTitle}>All charges</p>
-                {data.extraCharges.length === 0 ? <p style={styles.empty}>No charges in this period.</p> :
-                  data.extraCharges.map(c => (
-                    <div key={c.id} style={styles.listRow}>
-                      <div style={{ flex: 1 }}>
-                        <p style={styles.rowName}>{c.tenants?.full_name}</p>
-                        <p style={styles.rowSub}>{c.label}{c.notes ? ` · ${c.notes}` : ''}</p>
-                      </div>
-                      <span style={styles.rowAmt}>{fmt(c.amount)}</span>
-                    </div>
-                  ))
-                }
-              </div>
-            </>
-          )}
-
-          {/* Defaulters */}
-          {activeSection === 'defaulters' && (
-            <>
-              <div style={styles.card}>
-                <p style={styles.cardTitle}>Tenants with overdue rent</p>
-                {Object.keys(data.defaulters).length === 0 ? (
-                  <p style={{ ...styles.empty, color: '#27500A' }}>✅ No overdue payments in this period!</p>
-                ) : (
-                  Object.entries(data.defaulters)
-                    .sort((a, b) => b[1] - a[1])
-                    .map(([name, amount]) => (
-                      <div key={name} style={styles.listRow}>
-                        <div style={styles.avatar}>{name.split(' ').map(n => n[0]).join('').slice(0, 2)}</div>
-                        <span style={{ flex: 1, fontSize: 14, fontWeight: 500 }}>{name}</span>
-                        <span style={{ ...styles.badge, background: '#FCEBEB', color: '#791F1F' }}>Overdue</span>
-                        <span style={{ ...styles.rowAmt, color: '#791F1F' }}>{fmt(amount)}</span>
-                      </div>
-                    ))
+              <div style={styles.toolbar}>
+                <input
+                  placeholder={tab === 'maintenance' ? 'Search by issue' : 'Search by tenant name'}
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                  style={styles.search}
+                />
+                {tab === 'rent' && (
+                  <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={styles.input}>
+                    <option value="all">All statuses</option>
+                    <option value="paid">Paid</option>
+                    <option value="pending">Pending</option>
+                    <option value="overdue">Overdue</option>
+                  </select>
                 )}
+                <span style={styles.count}>{table.rows.length} row{table.rows.length !== 1 ? 's' : ''}</span>
               </div>
 
-              {/* Advance summary */}
-              <div style={styles.card}>
-                <p style={styles.cardTitle}>Advance collected — new tenants this period</p>
-                {data.tenants.length === 0 ? <p style={styles.empty}>No new tenants joined in this period.</p> :
-                  data.tenants.map(t => (
-                    <div key={t.id} style={styles.listRow}>
-                      <div style={styles.avatar}>{t.full_name.split(' ').map(n => n[0]).join('').slice(0, 2)}</div>
-                      <div style={{ flex: 1 }}>
-                        <p style={styles.rowName}>{t.full_name}</p>
-                        <p style={styles.rowSub}>Room {t.rooms?.room_number} · Joined {new Date(t.move_in_date).toLocaleDateString('en-IN')}</p>
-                      </div>
-                      <span style={styles.rowAmt}>{fmt(t.advance_amount)}</span>
-                    </div>
-                  ))
-                }
-              </div>
+              {table.rows.length === 0 ? (
+                <p style={styles.muted}>Nothing matches these filters.</p>
+              ) : (
+                <div style={styles.tableWrap}>
+                  <table style={styles.table}>
+                    <thead>
+                      <tr>
+                        {table.columns.map(c => (
+                          <th key={c.label} style={{ ...styles.th, textAlign: c.money ? 'right' : 'left' }}>{c.label}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {table.rows.map((r, idx) => (
+                        <tr key={r.id || idx} style={styles.tr}>
+                          {table.columns.map(c => (
+                            <td key={c.label} style={{
+                              ...styles.td,
+                              textAlign: c.money ? 'right' : 'left',
+                              fontWeight: c.bold ? 600 : 400,
+                              color: c.highlight && Number(c.value(r)) > 0 ? '#B45309' : '#111827',
+                            }}>
+                              {renderCell(c, r)}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </>
           )}
-
-        </div>
+        </>
       )}
     </div>
   )
 }
 
 const styles = {
-  headerRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4 },
-  title: { fontSize: 16, fontWeight: 600, margin: 0 },
-  subtitle: { fontSize: 13, color: '#666', margin: '2px 0 12px' },
-  periodBar: { display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12, background: 'white', borderRadius: 10, padding: '10px 14px' },
-  periodTabs: { display: 'flex', gap: 4 },
-  periodTab: { padding: '6px 14px', fontSize: 13, borderRadius: 20, border: '1px solid #ddd', background: 'white', cursor: 'pointer' },
-  periodTabActive: { background: '#1D9E75', color: 'white', border: '1px solid #1D9E75', fontWeight: 500 },
-  navRow: { display: 'flex', alignItems: 'center', gap: 8, marginLeft: 'auto' },
-  navBtn: { width: 28, height: 28, borderRadius: 6, border: '1px solid #ddd', background: 'white', cursor: 'pointer', fontSize: 16, display: 'flex', alignItems: 'center', justifyContent: 'center' },
-  periodLabel: { fontSize: 13, fontWeight: 500, minWidth: 140, textAlign: 'center' },
-  datePicker: { padding: '5px 8px', fontSize: 12, borderRadius: 6, border: '1px solid #ddd' },
-  sectionTabs: { display: 'flex', gap: 4, marginBottom: 14, flexWrap: 'wrap' },
-  sectionTab: { padding: '6px 14px', fontSize: 13, borderRadius: 20, border: '1px solid #ddd', background: 'white', cursor: 'pointer' },
-  sectionTabActive: { background: '#185FA5', color: 'white', border: '1px solid #185FA5', fontWeight: 500 },
-  statsGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 10, marginBottom: 14 },
-  statCard: { background: 'white', borderRadius: 10, padding: '12px 14px' },
-  statLabel: { fontSize: 11, color: '#666', margin: '0 0 4px' },
-  statVal: { fontSize: 18, fontWeight: 600, margin: 0 },
-  statSub: { fontSize: 11, color: '#999', margin: '2px 0 0' },
-  card: { background: 'white', borderRadius: 10, padding: '14px 16px', marginBottom: 12 },
-  cardTitle: { fontSize: 13, fontWeight: 600, margin: '0 0 12px', color: '#444' },
-  barRow: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 },
-  barLabel: { fontSize: 12, color: '#666', width: 120, flexShrink: 0 },
-  barTrack: { flex: 1, height: 16, background: '#f0f0f0', borderRadius: 4, overflow: 'hidden' },
-  barAmt: { fontSize: 12, fontWeight: 500, width: 80, textAlign: 'right', flexShrink: 0 },
-  listRow: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 0', borderBottom: '1px solid #f5f5f5' },
-  rowName: { margin: 0, fontSize: 14, fontWeight: 500 },
-  rowSub: { margin: '2px 0 0', fontSize: 12, color: '#666' },
-  rowAmt: { fontSize: 14, fontWeight: 600, flexShrink: 0 },
-  badge: { fontSize: 11, padding: '2px 8px', borderRadius: 99, fontWeight: 500, flexShrink: 0 },
-  empty: { fontSize: 13, color: '#999', margin: 0 },
-  avatar: { width: 30, height: 30, borderRadius: '50%', background: '#E1F5EE', color: '#0F6E56', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 600, flexShrink: 0 },
+  header: { marginBottom: 12 },
+  title: { fontSize: 18, fontWeight: 600, margin: 0, color: '#111827' },
+  subtitle: { fontSize: 13, color: '#6B7280', margin: '2px 0 0' },
+  filterCard: { background: '#fff', border: '1px solid #E5E7EB', borderRadius: 14, padding: 14, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 12 },
+  segment: { display: 'inline-flex', background: '#F3F4F6', borderRadius: 10, padding: 3 },
+  segBtn: { padding: '7px 14px', fontSize: 13, border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', color: '#4B5563', fontWeight: 500 },
+  segBtnActive: { background: '#fff', color: '#111827', boxShadow: '0 1px 2px rgba(0,0,0,0.08)' },
+  input: { padding: '8px 12px', fontSize: 13, borderRadius: 10, border: '1px solid #D1D5DB', background: '#fff' },
+  exportBtn: { marginLeft: 'auto', padding: '8px 14px', fontSize: 13, fontWeight: 500, borderRadius: 10, border: '1px solid #D1D5DB', background: '#fff', color: '#374151', cursor: 'pointer' },
+  rangeLabel: { fontSize: 15, fontWeight: 600, color: '#111827', margin: '0 0 12px' },
+  tabs: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 },
+  tab: { padding: '8px 14px', fontSize: 13, borderRadius: 999, border: '1px solid #E5E7EB', background: '#fff', cursor: 'pointer', color: '#4B5563', fontWeight: 500 },
+  tabActive: { background: '#0F6E56', color: '#fff', border: '1px solid #0F6E56' },
+  toolbar: { display: 'flex', gap: 10, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' },
+  search: { padding: '8px 12px', fontSize: 13, borderRadius: 10, border: '1px solid #D1D5DB', minWidth: 240, outline: 'none' },
+  count: { fontSize: 12, color: '#6B7280', marginLeft: 'auto' },
+  cards: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 12, marginBottom: 14 },
+  card: { background: '#fff', border: '1px solid #E5E7EB', borderRadius: 14, padding: '14px 16px' },
+  cardLabel: { fontSize: 11, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.04em', fontWeight: 600, margin: 0 },
+  cardVal: { fontSize: 20, fontWeight: 700, margin: '6px 0 0' },
+  cardSub: { fontSize: 12, color: '#6B7280', margin: '4px 0 0' },
+  panel: { background: '#fff', border: '1px solid #E5E7EB', borderRadius: 14, padding: 16, marginBottom: 14 },
+  panelTitle: { fontSize: 14, fontWeight: 600, margin: '0 0 12px', color: '#111827' },
+  barRow: { display: 'grid', gridTemplateColumns: '120px 1fr 110px', gap: 12, alignItems: 'center', marginBottom: 10 },
+  barLabel: { fontSize: 13, color: '#374151' },
+  barTrack: { height: 12, background: '#F3F4F6', borderRadius: 6, overflow: 'hidden' },
+  barVal: { fontSize: 13, fontWeight: 600, textAlign: 'right' },
+  tableWrap: { background: '#fff', border: '1px solid #E5E7EB', borderRadius: 14, overflowX: 'auto' },
+  table: { width: '100%', borderCollapse: 'collapse', fontSize: 13, minWidth: 640 },
+  th: { textAlign: 'left', padding: '10px 12px', background: '#F9FAFB', color: '#6B7280', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em', fontWeight: 600, borderBottom: '1px solid #E5E7EB', whiteSpace: 'nowrap' },
+  tr: { borderBottom: '1px solid #F3F4F6' },
+  td: { padding: '10px 12px', whiteSpace: 'nowrap' },
+  badge: { fontSize: 11, padding: '3px 9px', borderRadius: 99, fontWeight: 600, textTransform: 'capitalize' },
+  muted: { color: '#6B7280', fontSize: 14 },
+  error: { color: '#B91C1C', fontSize: 13, margin: '0 0 12px' },
 }

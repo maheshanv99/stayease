@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 const TABS = [
   { key: 'summary', label: 'Summary' },
   { key: 'rent', label: 'Rent' },
+  { key: 'payments', label: 'Payments' },
   { key: 'maintenance', label: 'Maintenance' },
   { key: 'charges', label: 'Charges' },
   { key: 'overdue', label: 'Overdue' },
@@ -11,8 +12,11 @@ const TABS = [
 
 const BADGE = {
   paid: { bg: '#EAF3DE', color: '#27500A' },
+  success: { bg: '#EAF3DE', color: '#27500A' },
   pending: { bg: '#FAEEDA', color: '#854F0B' },
   overdue: { bg: '#FCEBEB', color: '#791F1F' },
+  failed: { bg: '#FCEBEB', color: '#791F1F' },
+  refunded: { bg: '#F1EFE8', color: '#555' },
   waived: { bg: '#F1EFE8', color: '#555' },
 }
 
@@ -23,7 +27,10 @@ const rupees = n => `₹${Number(n || 0).toLocaleString('en-IN')}`
 const dateLabel = s => s
   ? new Date(s.length === 10 ? s + 'T00:00:00' : s).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
   : '—'
-const monthLabel = s => new Date(s + 'T00:00:00').toLocaleString('en-IN', { month: 'short', year: 'numeric' })
+const dateTimeLabel = s => s
+  ? new Date(s).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+  : '—'
+const monthLabel = s => s ? new Date(s + 'T00:00:00').toLocaleString('en-IN', { month: 'short', year: 'numeric' }) : '—'
 const balanceOf = i => Math.max(0, Number(i.total_amount || 0) - Number(i.amount_paid || 0))
 const daysLate = due => Math.max(0, Math.floor((new Date(todayStr() + 'T00:00:00') - new Date(due + 'T00:00:00')) / 86400000))
 const sum = (arr, f) => arr.reduce((s, x) => s + Number(f(x) || 0), 0)
@@ -44,6 +51,7 @@ function summaryRows(stats) {
   return [
     { label: 'Rent billed', value: stats.billed },
     { label: 'Collected (rent + charges)', value: stats.collected },
+    { label: 'Refunded', value: stats.refunded },
     { label: 'Still due', value: stats.balance },
     { label: 'Extra charges billed', value: stats.extra },
     { label: 'Maintenance cost', value: stats.maintenanceCost },
@@ -53,6 +61,7 @@ function summaryRows(stats) {
 }
 
 const ACTIONS_COLUMN = { label: 'Actions', actions: true, value: () => '' }
+const REFUND_COLUMN = { label: 'Refund', refund: true, value: () => '' }
 
 function buildTable(tab, report, search, statusFilter) {
   if (!report) return { columns: [], rows: [] }
@@ -84,6 +93,25 @@ function buildTable(tab, report, search, statusFilter) {
         { label: 'Balance', value: balanceOf, money: true, highlight: true },
         { label: 'Status', value: i => i.status, badge: true },
         ACTIONS_COLUMN,
+      ],
+      rows,
+    }
+  }
+
+  if (tab === 'payments') {
+    const rows = report.payments
+      .filter(p => (statusFilter === 'all' || p.status === statusFilter) && byText(p.tenants?.full_name))
+      .sort((a, b) => new Date(b.paid_at) - new Date(a.paid_at))
+    return {
+      columns: [
+        { label: 'Date', value: p => dateTimeLabel(p.paid_at) },
+        { label: 'Tenant', value: p => p.tenants?.full_name || '', bold: true },
+        { label: 'Month', value: p => monthLabel(p.invoices?.billing_month) },
+        { label: 'Mode', value: p => (p.payment_mode || '').toUpperCase() },
+        { label: 'Reference', value: p => p.razorpay_payment_id || 'Cash' },
+        { label: 'Amount', value: p => Number(p.amount || 0), money: true },
+        { label: 'Status', value: p => p.status, badge: true },
+        REFUND_COLUMN,
       ],
       rows,
     }
@@ -140,7 +168,7 @@ function buildTable(tab, report, search, statusFilter) {
 }
 
 function exportCsv(columns, rows, filename) {
-  const cols = columns.filter(c => !c.actions)
+  const cols = columns.filter(c => !c.actions && !c.refund)
   const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`
   const lines = [
     cols.map(c => esc(c.label)).join(','),
@@ -175,6 +203,8 @@ export default function ReportsManager({ propertyId }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [actionMsg, setActionMsg] = useState('')
+  const [refunding, setRefunding] = useState(null)
+  const [refundReason, setRefundReason] = useState('')
 
   const yearOptions = [0, 1, 2, 3].map(i => new Date().getFullYear() - i)
   const range = useMemo(
@@ -199,8 +229,8 @@ export default function ReportsManager({ propertyId }) {
     const [invRes, payRes, extRes, mtRes, joinRes, activeRes, roomRes] = await Promise.all([
       supabase.from('invoices').select('*, tenants(full_name, phone, rooms(room_number))')
         .eq('property_id', propertyId).gte('billing_month', start).lte('billing_month', end),
-      supabase.from('payments').select('*, tenants(full_name)')
-        .eq('property_id', propertyId).eq('status', 'success').gte('paid_at', startIso).lte('paid_at', endIso),
+      supabase.from('payments').select('*, tenants(full_name, phone), invoices(billing_month, total_amount, amount_paid)')
+        .eq('property_id', propertyId).gte('paid_at', startIso).lte('paid_at', endIso),
       supabase.from('extra_charges').select('*, tenants(full_name)')
         .eq('property_id', propertyId).gte('billing_month', start).lte('billing_month', end),
       supabase.from('maintenance_requests').select('*')
@@ -221,10 +251,12 @@ export default function ReportsManager({ propertyId }) {
     const joined = joinRes.data || []
     const totalBeds = sum(roomRes.data || [], r => r.total_beds)
     const occupied = (activeRes.data || []).length
+    const successPayments = payments.filter(p => p.status === 'success')
 
     const stats = {
       billed: sum(invoices, i => i.total_amount),
-      collected: sum(payments, p => p.amount),
+      collected: sum(successPayments, p => p.amount),
+      refunded: sum(payments.filter(p => p.status === 'refunded'), p => p.amount),
       balance: sum(invoices, balanceOf),
       extra: sum(extras, c => c.amount),
       maintenanceCost: sum(maintenance, m => m.cost_spent),
@@ -234,7 +266,7 @@ export default function ReportsManager({ propertyId }) {
     }
     stats.net = stats.collected - stats.maintenanceCost
 
-    setReport({ invoices, payments, extras, maintenance, joined, stats, today: todayStr() })
+    setReport({ invoices, payments, successCount: successPayments.length, extras, maintenance, joined, stats, today: todayStr() })
     setLoading(false)
   }
 
@@ -296,6 +328,61 @@ export default function ReportsManager({ propertyId }) {
     loadReport(range.start, range.end)
   }
 
+  async function handleRefund(p) {
+    if (!p.razorpay_payment_id) {
+      // Cash payment: mark refunded and reduce the invoice balance here
+      if (!window.confirm(`Mark this cash payment of ${rupees(p.amount)} as refunded?`)) return
+      setBusy(true)
+      setActionMsg('')
+      const { error: pErr } = await supabase.from('payments').update({ status: 'refunded' }).eq('id', p.id)
+      if (pErr) {
+        setActionMsg('Could not mark as refunded: ' + pErr.message)
+        setBusy(false)
+        return
+      }
+      const total = Number(p.invoices?.total_amount || 0)
+      const newPaid = Math.max(0, Math.round((Number(p.invoices?.amount_paid || 0) - Number(p.amount)) * 100) / 100)
+      const fullyPaid = newPaid >= total - 0.001
+      const update = { amount_paid: newPaid, status: fullyPaid ? 'paid' : 'pending' }
+      if (!fullyPaid) update.paid_at = null
+      const { error: uErr } = await supabase.from('invoices').update(update).eq('id', p.invoice_id)
+      if (uErr) {
+        setActionMsg('Payment marked refunded, but the invoice could not be updated: ' + uErr.message)
+        setBusy(false)
+        return
+      }
+      setActionMsg(`✓ Cash payment of ${rupees(p.amount)} marked as refunded`)
+      setBusy(false)
+      loadReport(range.start, range.end)
+      return
+    }
+
+    setRefunding(p)
+    setRefundReason('')
+  }
+
+  async function confirmRefund() {
+    if (!refunding) return
+    setBusy(true)
+    setActionMsg('')
+    const { data, error: fnErr } = await supabase.functions.invoke('process-refund', {
+      body: {
+        paymentId: refunding.id,
+        razorpayPaymentId: refunding.razorpay_payment_id,
+        amount: refunding.amount,
+        reason: refundReason || 'Refund by admin',
+      },
+    })
+    if (fnErr || data?.error) {
+      setActionMsg(`❌ ${fnErr?.message || data?.error}`)
+    } else {
+      setActionMsg(`✓ Refund of ${rupees(refunding.amount)} processed for ${refunding.tenants?.full_name}`)
+    }
+    setRefunding(null)
+    setBusy(false)
+    loadReport(range.start, range.end)
+  }
+
   const table = useMemo(
     () => buildTable(tab, report, search, statusFilter),
     [tab, report, search, statusFilter]
@@ -316,6 +403,12 @@ export default function ReportsManager({ propertyId }) {
         </div>
       )
     }
+    if (col.refund) {
+      if (row.status !== 'success') return '—'
+      return (
+        <button disabled={busy} onClick={() => handleRefund(row)} style={styles.refundBtn}>↩ Refund</button>
+      )
+    }
     const v = col.value(row)
     if (col.money) return rupees(v)
     if (col.badge) {
@@ -334,6 +427,12 @@ export default function ReportsManager({ propertyId }) {
     { label: 'Maintenance', value: stats.maintenanceCost, color: '#D85A30' },
   ] : []
   const maxBar = Math.max(1, ...bars.map(b => b.value))
+
+  const filterOptions = tab === 'rent'
+    ? [['all', 'All statuses'], ['paid', 'Paid'], ['pending', 'Pending'], ['overdue', 'Overdue']]
+    : tab === 'payments'
+      ? [['all', 'All payments'], ['success', 'Success'], ['refunded', 'Refunded'], ['failed', 'Failed']]
+      : null
 
   return (
     <div>
@@ -397,7 +496,8 @@ export default function ReportsManager({ propertyId }) {
               <div style={styles.cards}>
                 {[
                   { label: 'Rent billed', value: rupees(stats.billed), sub: `${report.invoices.length} invoices` },
-                  { label: 'Collected', value: rupees(stats.collected), sub: `${report.payments.length} payments`, color: '#27500A' },
+                  { label: 'Collected', value: rupees(stats.collected), sub: `${report.successCount} payments`, color: '#27500A' },
+                  { label: 'Refunded', value: rupees(stats.refunded), sub: 'Money returned', color: stats.refunded > 0 ? '#791F1F' : undefined },
                   { label: 'Still due', value: rupees(stats.balance), sub: `${overdueCount} overdue`, color: stats.balance > 0 ? '#B45309' : undefined },
                   { label: 'Extra charges', value: rupees(stats.extra), sub: `${report.extras.length} charges` },
                   { label: 'Maintenance cost', value: rupees(stats.maintenanceCost), sub: `${report.maintenance.length} requests`, color: '#791F1F' },
@@ -428,6 +528,21 @@ export default function ReportsManager({ propertyId }) {
             </>
           )}
 
+          {tab === 'payments' && (
+            <div style={styles.cards}>
+              {[
+                { label: 'Total collected', value: rupees(stats.collected), color: '#27500A' },
+                { label: 'Total refunded', value: rupees(stats.refunded), color: '#791F1F' },
+                { label: 'Net collected', value: rupees(stats.collected - stats.refunded) },
+              ].map(c => (
+                <div key={c.label} style={styles.card}>
+                  <p style={styles.cardLabel}>{c.label}</p>
+                  <p style={{ ...styles.cardVal, color: c.color || '#111827' }}>{c.value}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
           {tab !== 'summary' && (
             <>
               <div style={styles.toolbar}>
@@ -437,12 +552,9 @@ export default function ReportsManager({ propertyId }) {
                   onChange={e => setSearch(e.target.value)}
                   style={styles.search}
                 />
-                {tab === 'rent' && (
+                {filterOptions && (
                   <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={styles.input}>
-                    <option value="all">All statuses</option>
-                    <option value="paid">Paid</option>
-                    <option value="pending">Pending</option>
-                    <option value="overdue">Overdue</option>
+                    {filterOptions.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
                   </select>
                 )}
                 <span style={styles.count}>{table.rows.length} row{table.rows.length !== 1 ? 's' : ''}</span>
@@ -482,6 +594,32 @@ export default function ReportsManager({ propertyId }) {
             </>
           )}
         </>
+      )}
+
+      {/* Refund confirmation (Razorpay payments) */}
+      {refunding && (
+        <div style={styles.overlay} onClick={() => setRefunding(null)}>
+          <div style={styles.modal} onClick={e => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0, color: '#111827' }}>Process refund</h3>
+            <p style={{ fontSize: 13, color: '#6B7280', margin: '0 0 16px' }}>
+              Refunding <strong>{rupees(refunding.amount)}</strong> to <strong>{refunding.tenants?.full_name}</strong>
+            </p>
+            <div style={{ marginBottom: 12 }}>
+              <label style={styles.label}>Reason (optional)</label>
+              <input style={styles.modalInput} placeholder="e.g. Tenant vacated early"
+                value={refundReason} onChange={e => setRefundReason(e.target.value)} />
+            </div>
+            <div style={styles.warningBox}>
+              ⚠️ This refunds {rupees(refunding.amount)} to the tenant's original payment method and marks the invoice as pending.
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+              <button onClick={() => setRefunding(null)} style={styles.secondaryBtn}>Cancel</button>
+              <button onClick={confirmRefund} disabled={busy} style={styles.confirmRefundBtn}>
+                Confirm refund {rupees(refunding.amount)}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )
@@ -523,7 +661,15 @@ const styles = {
   badge: { fontSize: 11, padding: '3px 9px', borderRadius: 99, fontWeight: 600, textTransform: 'capitalize' },
   remindBtn: { padding: '6px 10px', fontSize: 12, fontWeight: 500, borderRadius: 8, border: '1px solid #A7F3D0', background: '#ECFDF5', color: '#065F46', cursor: 'pointer' },
   cashBtn: { padding: '6px 10px', fontSize: 12, fontWeight: 500, borderRadius: 8, border: '1px solid #D1D5DB', background: '#fff', color: '#374151', cursor: 'pointer' },
+  refundBtn: { padding: '6px 10px', fontSize: 12, fontWeight: 500, borderRadius: 8, border: '1px solid #F5C77E', background: '#FFF8EB', color: '#854F0B', cursor: 'pointer' },
   actionMsg: { fontSize: 13, color: '#065F46', margin: '0 0 12px' },
   muted: { color: '#6B7280', fontSize: 14 },
   error: { color: '#B91C1C', fontSize: 13, margin: '0 0 12px' },
+  overlay: { position: 'fixed', inset: 0, background: 'rgba(17, 24, 39, 0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: 16 },
+  modal: { background: '#fff', borderRadius: 16, padding: 24, width: 400, maxWidth: '100%', boxShadow: '0 20px 40px rgba(0, 0, 0, 0.15)' },
+  label: { fontSize: 12, color: '#6B7280', display: 'block', marginBottom: 4 },
+  modalInput: { padding: '9px 12px', fontSize: 14, borderRadius: 10, border: '1px solid #D1D5DB', width: '100%', boxSizing: 'border-box' },
+  warningBox: { background: '#FAEEDA', borderRadius: 10, padding: '10px 12px', fontSize: 13, color: '#854F0B' },
+  secondaryBtn: { padding: '10px 18px', fontSize: 14, borderRadius: 10, border: '1px solid #D1D5DB', background: '#fff', color: '#374151', cursor: 'pointer', flex: 1 },
+  confirmRefundBtn: { padding: '10px 18px', fontSize: 14, fontWeight: 600, borderRadius: 10, border: 'none', background: '#D85A30', color: '#fff', cursor: 'pointer', flex: 1 },
 }

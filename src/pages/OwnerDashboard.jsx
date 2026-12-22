@@ -11,7 +11,6 @@ import MaintenanceManager from '../components/MaintenanceManager'
 import SettingsManager from '../components/SettingsManager'
 import ExtraChargesManager from '../components/ExtraChargesManager'
 import ChangePassword from '../components/ChangePassword'
-import PaymentsManager from '../components/PaymentsManager'
 
 const DEFAULT_FLAGS = {
   invoices: true,
@@ -102,7 +101,6 @@ export default function OwnerDashboard() {
     { key: 'reports',    label: '📊 Reports',     flag: 'reports' },
     { key: 'maintenance',label: '🔧 Maintenance', flag: 'maintenance' },
     { key: 'charges',    label: '⚡ Charges',     flag: 'extra_charges' },
-    { key: 'payments',   label: '💳 Payments',    always: true },
     { key: 'message',    label: '📣 Message',     always: true },
     { key: 'settings',   label: '⚙️ Settings',    always: true },
   ]
@@ -196,7 +194,6 @@ export default function OwnerDashboard() {
             {activeTab === 'reports'     && flags.reports          && <ReportsManager propertyId={selectedProperty?.id} />}
             {activeTab === 'maintenance' && flags.maintenance      && <MaintenanceManager propertyId={selectedProperty?.id} />}
             {activeTab === 'charges'     && flags.extra_charges    && <ExtraChargesManager propertyId={selectedProperty?.id} />}
-            {activeTab === 'payments'    &&                              <PaymentsManager propertyId={selectedProperty?.id} />}
             {activeTab === 'message'     &&                              <TenantBroadcast propertyId={selectedProperty?.id} pgName={selectedProperty?.name} />}
             {activeTab === 'settings' && (
               <SettingsManager

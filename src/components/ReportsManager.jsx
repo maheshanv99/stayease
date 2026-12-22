@@ -7,7 +7,6 @@ const TABS = [
   { key: 'payments', label: 'Payments' },
   { key: 'maintenance', label: 'Maintenance' },
   { key: 'charges', label: 'Charges' },
-  { key: 'overdue', label: 'Overdue' },
 ]
 
 const BADGE = {
@@ -34,6 +33,15 @@ const monthLabel = s => s ? new Date(s + 'T00:00:00').toLocaleString('en-IN', { 
 const balanceOf = i => Math.max(0, Number(i.total_amount || 0) - Number(i.amount_paid || 0))
 const daysLate = due => Math.max(0, Math.floor((new Date(todayStr() + 'T00:00:00') - new Date(due + 'T00:00:00')) / 86400000))
 const sum = (arr, f) => arr.reduce((s, x) => s + Number(f(x) || 0), 0)
+
+// Status is worked out from the balance and due date, not from the stored status
+// (the stored status stays 'pending' until fully paid, so it can't show "overdue").
+function effectiveStatus(i) {
+  if (i.status === 'waived') return 'waived'
+  if (balanceOf(i) <= 0) return 'paid'
+  if (i.due_date < todayStr()) return 'overdue'
+  return 'pending'
+}
 
 function computeRange({ mode, month, year, customFrom, customTo }) {
   if (mode === 'yearly') return { start: `${year}-01-01`, end: `${year}-12-31`, label: `Year ${year}` }
@@ -80,18 +88,25 @@ function buildTable(tab, report, search, statusFilter) {
 
   if (tab === 'rent') {
     const rows = report.invoices
-      .filter(i => (statusFilter === 'all' || i.status === statusFilter) && byText(i.tenants?.full_name))
-      .sort((a, b) => (a.tenants?.full_name || '').localeCompare(b.tenants?.full_name || ''))
+      .filter(i => (statusFilter === 'all' || effectiveStatus(i) === statusFilter) && byText(i.tenants?.full_name))
+      .sort((a, b) => {
+        // overdue first, then by balance
+        const oa = effectiveStatus(a) === 'overdue' ? 0 : 1
+        const ob = effectiveStatus(b) === 'overdue' ? 0 : 1
+        if (oa !== ob) return oa - ob
+        return balanceOf(b) - balanceOf(a)
+      })
     return {
       columns: [
         { label: 'Tenant', value: i => i.tenants?.full_name || '', bold: true },
         { label: 'Room', value: i => i.tenants?.rooms?.room_number || '' },
         { label: 'Month', value: i => monthLabel(i.billing_month) },
         { label: 'Due', value: i => dateLabel(i.due_date) },
+        { label: 'Days late', value: i => (effectiveStatus(i) === 'overdue' ? daysLate(i.due_date) : 0) },
         { label: 'Total', value: i => Number(i.total_amount || 0), money: true },
         { label: 'Paid', value: i => Number(i.amount_paid || 0), money: true },
         { label: 'Balance', value: balanceOf, money: true, highlight: true },
-        { label: 'Status', value: i => i.status, badge: true },
+        { label: 'Status', value: i => effectiveStatus(i), badge: true },
         ACTIONS_COLUMN,
       ],
       rows,
@@ -133,35 +148,17 @@ function buildTable(tab, report, search, statusFilter) {
     }
   }
 
-  if (tab === 'charges') {
-    const rows = report.extras
-      .filter(c => byText(c.tenants?.full_name))
-      .sort((a, b) => (a.tenants?.full_name || '').localeCompare(b.tenants?.full_name || ''))
-    return {
-      columns: [
-        { label: 'Month', value: c => monthLabel(c.billing_month) },
-        { label: 'Tenant', value: c => c.tenants?.full_name || '', bold: true },
-        { label: 'Charge', value: c => c.label || '' },
-        { label: 'Notes', value: c => c.notes || '' },
-        { label: 'Amount', value: c => Number(c.amount || 0), money: true },
-      ],
-      rows,
-    }
-  }
-
-  // overdue: invoices in this period with money still owed past the due date
-  const rows = report.invoices
-    .filter(i => balanceOf(i) > 0 && i.due_date < report.today && byText(i.tenants?.full_name))
-    .sort((a, b) => balanceOf(b) - balanceOf(a))
+  // charges
+  const rows = report.extras
+    .filter(c => byText(c.tenants?.full_name))
+    .sort((a, b) => (a.tenants?.full_name || '').localeCompare(b.tenants?.full_name || ''))
   return {
     columns: [
-      { label: 'Tenant', value: i => i.tenants?.full_name || '', bold: true },
-      { label: 'Room', value: i => i.tenants?.rooms?.room_number || '' },
-      { label: 'Month', value: i => monthLabel(i.billing_month) },
-      { label: 'Due', value: i => dateLabel(i.due_date) },
-      { label: 'Days late', value: i => daysLate(i.due_date) },
-      { label: 'Balance', value: balanceOf, money: true, highlight: true },
-      ACTIONS_COLUMN,
+      { label: 'Month', value: c => monthLabel(c.billing_month) },
+      { label: 'Tenant', value: c => c.tenants?.full_name || '', bold: true },
+      { label: 'Charge', value: c => c.label || '' },
+      { label: 'Notes', value: c => c.notes || '' },
+      { label: 'Amount', value: c => Number(c.amount || 0), money: true },
     ],
     rows,
   }
@@ -419,7 +416,7 @@ export default function ReportsManager({ propertyId }) {
   }
 
   const stats = report?.stats
-  const overdueCount = report ? report.invoices.filter(i => balanceOf(i) > 0 && i.due_date < report.today).length : 0
+  const overdueCount = report ? report.invoices.filter(i => effectiveStatus(i) === 'overdue').length : 0
   const occupancyPct = stats && stats.totalBeds > 0 ? Math.round((stats.occupied / stats.totalBeds) * 100) : 0
   const bars = stats ? [
     { label: 'Collected', value: stats.collected, color: '#1D9E75' },
@@ -429,7 +426,7 @@ export default function ReportsManager({ propertyId }) {
   const maxBar = Math.max(1, ...bars.map(b => b.value))
 
   const filterOptions = tab === 'rent'
-    ? [['all', 'All statuses'], ['paid', 'Paid'], ['pending', 'Pending'], ['overdue', 'Overdue']]
+    ? [['all', 'All statuses'], ['overdue', 'Overdue'], ['pending', 'Pending (not yet due)'], ['paid', 'Paid']]
     : tab === 'payments'
       ? [['all', 'All payments'], ['success', 'Success'], ['refunded', 'Refunded'], ['failed', 'Failed']]
       : null

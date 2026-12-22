@@ -53,6 +53,8 @@ function summaryRows(stats) {
   ]
 }
 
+const ACTIONS_COLUMN = { label: 'Actions', actions: true, value: () => '' }
+
 function buildTable(tab, report, search, statusFilter) {
   if (!report) return { columns: [], rows: [] }
   const q = search.trim().toLowerCase()
@@ -82,6 +84,7 @@ function buildTable(tab, report, search, statusFilter) {
         { label: 'Paid', value: i => Number(i.amount_paid || 0), money: true },
         { label: 'Balance', value: balanceOf, money: true, highlight: true },
         { label: 'Status', value: i => i.status, badge: true },
+        ACTIONS_COLUMN,
       ],
       rows,
     }
@@ -147,26 +150,18 @@ function buildTable(tab, report, search, statusFilter) {
       { label: 'Due', value: i => dateLabel(i.due_date) },
       { label: 'Days late', value: i => daysLate(i.due_date) },
       { label: 'Balance', value: balanceOf, money: true, highlight: true },
+      ACTIONS_COLUMN,
     ],
     rows,
   }
 }
 
-function renderCell(col, row) {
-  const v = col.value(row)
-  if (col.money) return rupees(v)
-  if (col.badge) {
-    const b = BADGE[v] || { bg: '#F3F4F6', color: '#444' }
-    return <span style={{ ...styles.badge, background: b.bg, color: b.color }}>{v}</span>
-  }
-  return v
-}
-
 function exportCsv(columns, rows, filename) {
+  const cols = columns.filter(c => !c.actions)
   const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`
   const lines = [
-    columns.map(c => esc(c.label)).join(','),
-    ...rows.map(r => columns.map(c => esc(c.value(r))).join(',')),
+    cols.map(c => esc(c.label)).join(','),
+    ...rows.map(r => cols.map(c => esc(c.value(r))).join(',')),
   ]
   const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
@@ -195,6 +190,8 @@ export default function ReportsManager({ propertyId }) {
   const [report, setReport] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [actionMsg, setActionMsg] = useState('')
 
   const yearOptions = [0, 1, 2, 3].map(i => new Date().getFullYear() - i)
   const range = useMemo(
@@ -217,7 +214,7 @@ export default function ReportsManager({ propertyId }) {
     const endIso = new Date(end + 'T23:59:59.999').toISOString()
 
     const [invRes, payRes, extRes, mtRes, joinRes, activeRes, roomRes] = await Promise.all([
-      supabase.from('invoices').select('*, tenants(full_name, rooms(room_number))')
+      supabase.from('invoices').select('*, tenants(full_name, phone, rooms(room_number))')
         .eq('property_id', propertyId).gte('billing_month', start).lte('billing_month', end),
       supabase.from('payments').select('*, tenants(full_name)')
         .eq('property_id', propertyId).eq('status', 'success').gte('paid_at', startIso).lte('paid_at', endIso),
@@ -258,6 +255,64 @@ export default function ReportsManager({ propertyId }) {
     setLoading(false)
   }
 
+  function handleRemind(inv) {
+    const phone = (inv.tenants?.phone || '').replace(/\D/g, '').slice(-10)
+    if (phone.length !== 10) {
+      setActionMsg(`No valid phone number saved for ${inv.tenants?.full_name || 'this tenant'}`)
+      return
+    }
+    const text = `Hi ${inv.tenants?.full_name || ''}, your rent of ${rupees(balanceOf(inv))} for ${monthLabel(inv.billing_month)} was due ${dateLabel(inv.due_date)}. Please pay through StayEase. Thank you.`
+    window.open(`https://wa.me/91${phone}?text=${encodeURIComponent(text)}`, '_blank')
+  }
+
+  async function handleCashPaid(inv) {
+    const balance = balanceOf(inv)
+    const input = window.prompt(
+      `Cash received from ${inv.tenants?.full_name}? Balance due is ₹${balance}. Enter the amount:`,
+      String(balance)
+    )
+    if (input === null) return
+    const amt = Math.round(Number(input) * 100) / 100
+    if (!(amt > 0) || amt > balance + 0.001) {
+      setActionMsg(`Enter an amount between ₹1 and ₹${balance}`)
+      return
+    }
+
+    setBusy(true)
+    setActionMsg('')
+    const paidAt = new Date().toISOString()
+    const newPaid = Math.round((Number(inv.amount_paid || 0) + amt) * 100) / 100
+    const fullyPaid = newPaid >= Number(inv.total_amount) - 0.001
+
+    const { error: pErr } = await supabase.from('payments').insert({
+      invoice_id: inv.id,
+      tenant_id: inv.tenant_id,
+      property_id: inv.property_id,
+      amount: amt,
+      payment_mode: 'cash',
+      status: 'success',
+      paid_at: paidAt,
+    })
+    if (pErr) {
+      setActionMsg('Could not record payment: ' + pErr.message)
+      setBusy(false)
+      return
+    }
+
+    const update = { amount_paid: newPaid, status: fullyPaid ? 'paid' : 'pending' }
+    if (fullyPaid) update.paid_at = paidAt
+    const { error: uErr } = await supabase.from('invoices').update(update).eq('id', inv.id)
+    if (uErr) {
+      setActionMsg('Payment saved, but the invoice could not be updated: ' + uErr.message)
+      setBusy(false)
+      return
+    }
+
+    setActionMsg(`✓ ${rupees(amt)} cash recorded for ${inv.tenants?.full_name}`)
+    setBusy(false)
+    loadReport(range.start, range.end)
+  }
+
   const table = useMemo(
     () => buildTable(tab, report, search, statusFilter),
     [tab, report, search, statusFilter]
@@ -266,6 +321,25 @@ export default function ReportsManager({ propertyId }) {
   function handleExport() {
     if (!report) return
     exportCsv(table.columns, table.rows, `stayease-${tab}-${range.start}-to-${range.end}.csv`)
+  }
+
+  function renderCell(col, row) {
+    if (col.actions) {
+      if (balanceOf(row) <= 0) return '—'
+      return (
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button disabled={busy} onClick={() => handleRemind(row)} style={styles.remindBtn}>📣 Remind</button>
+          <button disabled={busy} onClick={() => handleCashPaid(row)} style={styles.cashBtn}>✓ Cash</button>
+        </div>
+      )
+    }
+    const v = col.value(row)
+    if (col.money) return rupees(v)
+    if (col.badge) {
+      const b = BADGE[v] || { bg: '#F3F4F6', color: '#444' }
+      return <span style={{ ...styles.badge, background: b.bg, color: b.color }}>{v}</span>
+    }
+    return v
   }
 
   const stats = report?.stats
@@ -323,7 +397,7 @@ export default function ReportsManager({ propertyId }) {
       {/* Tabs */}
       <div style={styles.tabs}>
         {TABS.map(t => (
-          <button key={t.key} onClick={() => { setTab(t.key); setSearch(''); setStatusFilter('all') }}
+          <button key={t.key} onClick={() => { setTab(t.key); setSearch(''); setStatusFilter('all'); setActionMsg('') }}
             style={{ ...styles.tab, ...(tab === t.key ? styles.tabActive : {}) }}>
             {t.label}
           </button>
@@ -331,6 +405,7 @@ export default function ReportsManager({ propertyId }) {
       </div>
 
       {error && <p style={styles.error}>Could not load everything: {error}</p>}
+      {actionMsg && <p style={styles.actionMsg}>{actionMsg}</p>}
 
       {loading ? <p style={styles.muted}>Loading report…</p> : !report ? null : (
         <>
@@ -463,6 +538,9 @@ const styles = {
   tr: { borderBottom: '1px solid #F3F4F6' },
   td: { padding: '10px 12px', whiteSpace: 'nowrap' },
   badge: { fontSize: 11, padding: '3px 9px', borderRadius: 99, fontWeight: 600, textTransform: 'capitalize' },
+  remindBtn: { padding: '6px 10px', fontSize: 12, fontWeight: 500, borderRadius: 8, border: '1px solid #A7F3D0', background: '#ECFDF5', color: '#065F46', cursor: 'pointer' },
+  cashBtn: { padding: '6px 10px', fontSize: 12, fontWeight: 500, borderRadius: 8, border: '1px solid #D1D5DB', background: '#fff', color: '#374151', cursor: 'pointer' },
+  actionMsg: { fontSize: 13, color: '#065F46', margin: '0 0 12px' },
   muted: { color: '#6B7280', fontSize: 14 },
   error: { color: '#B91C1C', fontSize: 13, margin: '0 0 12px' },
 }

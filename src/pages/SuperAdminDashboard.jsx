@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
-import PaymentsManager from '../components/PaymentsManager'
 import BroadcastPanel from '../components/BroadcastPanel'
 import { validateOwner, getFunctionError } from '../lib/validateOwner'
 import { openWhatsApp, loginShareText, OWNER_TEMPLATES } from '../lib/whatsapp'
@@ -18,6 +17,12 @@ const STATUS_COLORS = {
   trial:    { bg: '#FAEEDA', color: '#854F0B' },
 }
 
+const PAY_COLORS = {
+  success:  { bg: '#EAF3DE', color: '#27500A' },
+  refunded: { bg: '#F1EFE8', color: '#555' },
+  failed:   { bg: '#FCEBEB', color: '#791F1F' },
+}
+
 const APP_URL = window.location.origin
 
 const EDIT_FIELDS = [
@@ -27,6 +32,43 @@ const EDIT_FIELDS = [
   ['pgName',   'PG name'],
   ['address',  'Address'],
 ]
+
+const REPORT_VIEWS = [
+  { key: 'subscriptions', label: 'Subscriptions' },
+  { key: 'payments',      label: 'Rent payments' },
+]
+
+const pad = n => String(n).padStart(2, '0')
+const toDateStr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+const todayStr = () => toDateStr(new Date())
+const rupees = n => `₹${Number(n || 0).toLocaleString('en-IN')}`
+const dateTimeLabel = s => s
+  ? new Date(s).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+  : '—'
+const monthLabel = s => s ? new Date(s + 'T00:00:00').toLocaleString('en-IN', { month: 'short', year: 'numeric' }) : '—'
+
+function computeRange({ mode, month, year, customFrom, customTo }) {
+  if (mode === 'yearly') return { start: `${year}-01-01`, end: `${year}-12-31` }
+  if (mode === 'custom') return { start: customFrom, end: customTo }
+  const [y, m] = month.split('-').map(Number)
+  const last = new Date(y, m, 0).getDate()
+  return { start: `${month}-01`, end: `${month}-${pad(last)}` }
+}
+
+function exportCsv(rows, filename) {
+  const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`
+  const lines = [
+    ['Date', 'Tenant', 'PG', 'Month', 'Mode', 'Reference', 'Amount', 'Status'].map(esc).join(','),
+    ...rows.map(r => [r.date, r.tenant, r.pg, r.month, r.mode, r.reference, r.amount, r.status].map(esc).join(',')),
+  ]
+  const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
 
 export default function SuperAdminDashboard() {
   const { profile, signOut } = useAuth()
@@ -40,6 +82,22 @@ export default function SuperAdminDashboard() {
   const [credentials, setCredentials]   = useState(null)
   const [editDetails, setEditDetails]   = useState(null)
 
+  // Reports tab
+  const [reportView, setReportView]     = useState('subscriptions')
+  const [periodMode, setPeriodMode]     = useState('monthly')
+  const [month, setMonth]               = useState(() => todayStr().slice(0, 7))
+  const [year, setYear]                 = useState(() => new Date().getFullYear())
+  const [customFrom, setCustomFrom]     = useState(() => {
+    const d = new Date()
+    return toDateStr(new Date(d.getFullYear(), d.getMonth(), 1))
+  })
+  const [customTo, setCustomTo]         = useState(() => todayStr())
+  const [payments, setPayments]         = useState([])
+  const [payLoading, setPayLoading]     = useState(false)
+  const [payError, setPayError]         = useState('')
+  const [payStatus, setPayStatus]       = useState('all')
+  const [paySearch, setPaySearch]       = useState('')
+
   // Add owner form
   const [fName, setFName]             = useState('')
   const [fEmail, setFEmail]           = useState('')
@@ -50,7 +108,17 @@ export default function SuperAdminDashboard() {
   const [fieldErrors, setFieldErrors] = useState({})
   const [saving, setSaving]           = useState(false)
 
+  const yearOptions = [0, 1, 2, 3].map(i => new Date().getFullYear() - i)
+  const range = useMemo(
+    () => computeRange({ mode: periodMode, month, year, customFrom, customTo }),
+    [periodMode, month, year, customFrom, customTo]
+  )
+
   useEffect(() => { loadOwners() }, [])
+
+  useEffect(() => {
+    if (activeTab === 'reports' && reportView === 'payments') loadPayments()
+  }, [activeTab, reportView, range.start, range.end])
 
   async function loadOwners() {
     setLoading(true)
@@ -94,6 +162,22 @@ export default function SuperAdminDashboard() {
 
     setOwners(enriched)
     setLoading(false)
+  }
+
+  async function loadPayments() {
+    setPayLoading(true)
+    setPayError('')
+    const startIso = new Date(range.start + 'T00:00:00').toISOString()
+    const endIso = new Date(range.end + 'T23:59:59.999').toISOString()
+    const { data, error } = await supabase
+      .from('payments')
+      .select('*, tenants(full_name), invoices(billing_month)')
+      .gte('paid_at', startIso)
+      .lte('paid_at', endIso)
+      .order('paid_at', { ascending: false })
+    if (error) setPayError(error.message)
+    setPayments(data || [])
+    setPayLoading(false)
   }
 
   function showMsg(text) {
@@ -271,6 +355,13 @@ export default function SuperAdminDashboard() {
   const totalTenants = owners.reduce((s, o) => s + o.tenantCount, 0)
   const totalPGs     = owners.reduce((s, o) => s + o.properties.length, 0)
 
+  // Map property id -> PG name, for the payments list
+  const pgNameById = useMemo(() => {
+    const map = {}
+    owners.forEach(o => o.properties.forEach(p => { map[p.id] = p.name }))
+    return map
+  }, [owners])
+
   // Active owners only, for group messages
   const ownerRecipients = owners
     .filter(o => o.subscription_status === 'active')
@@ -281,15 +372,35 @@ export default function SuperAdminDashboard() {
       pg: o.properties?.[0]?.name || '',
     }))
 
+  const paymentRows = useMemo(() => {
+    const q = paySearch.trim().toLowerCase()
+    return payments
+      .map(p => ({
+        id: p.id,
+        date: dateTimeLabel(p.paid_at),
+        tenant: p.tenants?.full_name || '',
+        pg: pgNameById[p.property_id] || '',
+        month: monthLabel(p.invoices?.billing_month),
+        mode: (p.payment_mode || '').toUpperCase(),
+        reference: p.razorpay_payment_id || 'Cash',
+        amount: Number(p.amount || 0),
+        status: p.status,
+      }))
+      .filter(r => (payStatus === 'all' || r.status === payStatus)
+        && (!q || r.tenant.toLowerCase().includes(q) || r.pg.toLowerCase().includes(q)))
+  }, [payments, payStatus, paySearch, pgNameById])
+
+  const payCollected = payments.filter(p => p.status === 'success').reduce((s, p) => s + Number(p.amount || 0), 0)
+  const payRefunded  = payments.filter(p => p.status === 'refunded').reduce((s, p) => s + Number(p.amount || 0), 0)
+
   const fieldErr = key => fieldErrors[key]
     ? <p style={styles.fieldError}>{fieldErrors[key]}</p>
     : null
 
   const TAB_LABELS = {
-    owners:    '👤 PG Owners',
-    revenue:   '💰 Revenue',
-    payments:  '💳 Payments',
-    broadcast: '📣 Message owners',
+    owners:    '👤 Owners',
+    reports:   '📊 Reports',
+    broadcast: '📣 Communicate',
   }
 
   return (
@@ -347,10 +458,7 @@ export default function SuperAdminDashboard() {
 
       <div style={styles.content}>
 
-        {/* Payments */}
-        {activeTab === 'payments' && <PaymentsManager isSuperAdmin={true} />}
-
-        {/* Message owners */}
+        {/* Communicate */}
         {activeTab === 'broadcast' && (
           <BroadcastPanel
             title="Message PG owners"
@@ -473,74 +581,193 @@ export default function SuperAdminDashboard() {
           )
         )}
 
-        {/* Revenue */}
-        {activeTab === 'revenue' && (
+        {/* Reports */}
+        {activeTab === 'reports' && (
           <div>
-            <div style={styles.revenueGrid}>
-              {PLANS.map(plan => {
-                const count   = owners.filter(o => o.subscription_plan === plan.key && o.subscription_status === 'active').length
-                const revenue = count * plan.price
-                return (
-                  <div key={plan.key} style={styles.revenueCard}>
-                    <p style={styles.revPlanName}>{plan.label}</p>
-                    <p style={styles.revPrice}>₹{plan.price}/mo</p>
-                    <p style={styles.revCount}>{count} subscriber{count !== 1 ? 's' : ''}</p>
-                    <p style={styles.revTotal}>₹{revenue.toLocaleString('en-IN')}/mo</p>
-                  </div>
-                )
-              })}
+            <div style={styles.subTabs}>
+              {REPORT_VIEWS.map(v => (
+                <button key={v.key} onClick={() => setReportView(v.key)}
+                  style={{ ...styles.subTab, ...(reportView === v.key ? styles.subTabActive : {}) }}>
+                  {v.label}
+                </button>
+              ))}
             </div>
 
-            <div style={styles.revenueCard2}>
-              <div style={styles.revSummaryRow}>
-                <span style={styles.revSummaryLabel}>Monthly total</span>
-                <span style={styles.revSummaryVal}>₹{totalRevenue.toLocaleString('en-IN')}</span>
-              </div>
-              <div style={styles.revSummaryRow}>
-                <span style={styles.revSummaryLabel}>Yearly projected</span>
-                <span style={styles.revSummaryVal}>₹{(totalRevenue * 12).toLocaleString('en-IN')}</span>
-              </div>
-              <div style={{ ...styles.revSummaryRow, borderTop: '1px solid #eee', paddingTop: 10, marginTop: 4 }}>
-                <span style={styles.revSummaryLabel}>Active subscribers</span>
-                <span style={styles.revSummaryVal}>{activeOwners} of {totalOwners}</span>
-              </div>
-              <div style={styles.revSummaryRow}>
-                <span style={styles.revSummaryLabel}>Break even (6 subs @ Basic)</span>
-                <span style={{ ...styles.revSummaryVal, color: activeOwners >= 6 ? '#27500A' : '#854F0B' }}>
-                  {activeOwners >= 6 ? '✅ Achieved' : `${6 - activeOwners} more needed`}
-                </span>
-              </div>
-            </div>
+            {reportView === 'subscriptions' && (
+              <div>
+                <p style={styles.noteText}>Current subscriptions. The date filter applies to rent payments only.</p>
 
-            <h3 style={{ fontSize: 14, fontWeight: 600, margin: '20px 0 10px' }}>Per-owner breakdown</h3>
-            <div style={styles.ownerRevTable}>
-              <div style={styles.revTableHeader}>
-                <span style={{ flex: 2 }}>Owner</span>
-                <span style={{ flex: 1 }}>Plan</span>
-                <span style={{ flex: 1 }}>Status</span>
-                <span style={{ flex: 1, textAlign: 'right' }}>Monthly</span>
-              </div>
-              {owners.map(o => {
-                const plan = PLANS.find(p => p.key === o.subscription_plan) || PLANS[0]
-                const sc   = STATUS_COLORS[o.subscription_status] || STATUS_COLORS.active
-                return (
-                  <div key={o.id} style={styles.revTableRow}>
-                    <span style={{ flex: 2, fontSize: 14, fontWeight: 500 }}>{o.full_name}</span>
-                    <span style={{ flex: 1, fontSize: 13, color: '#666' }}>
-                      {plan.label}
-                      {o.custom_price != null && <span style={{ color: '#854F0B', fontSize: 11 }}> (custom)</span>}
-                    </span>
-                    <span style={{ flex: 1 }}>
-                      <span style={{ ...styles.badge, background: sc.bg, color: sc.color }}>{o.subscription_status}</span>
-                    </span>
-                    <span style={{ flex: 1, textAlign: 'right', fontSize: 14, fontWeight: 500,
-                      color: o.subscription_status === 'active' ? '#27500A' : '#999' }}>
-                      {o.subscription_status === 'active' ? `₹${effectivePrice(o)}` : '—'}
+                <div style={styles.revenueGrid}>
+                  {PLANS.map(plan => {
+                    const count   = owners.filter(o => o.subscription_plan === plan.key && o.subscription_status === 'active').length
+                    const revenue = count * plan.price
+                    return (
+                      <div key={plan.key} style={styles.revenueCard}>
+                        <p style={styles.revPlanName}>{plan.label}</p>
+                        <p style={styles.revPrice}>₹{plan.price}/mo</p>
+                        <p style={styles.revCount}>{count} subscriber{count !== 1 ? 's' : ''}</p>
+                        <p style={styles.revTotal}>₹{revenue.toLocaleString('en-IN')}/mo</p>
+                      </div>
+                    )
+                  })}
+                </div>
+
+                <div style={styles.revenueCard2}>
+                  <div style={styles.revSummaryRow}>
+                    <span style={styles.revSummaryLabel}>Monthly total</span>
+                    <span style={styles.revSummaryVal}>₹{totalRevenue.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div style={styles.revSummaryRow}>
+                    <span style={styles.revSummaryLabel}>Yearly projected</span>
+                    <span style={styles.revSummaryVal}>₹{(totalRevenue * 12).toLocaleString('en-IN')}</span>
+                  </div>
+                  <div style={{ ...styles.revSummaryRow, borderTop: '1px solid #eee', paddingTop: 10, marginTop: 4 }}>
+                    <span style={styles.revSummaryLabel}>Active subscribers</span>
+                    <span style={styles.revSummaryVal}>{activeOwners} of {totalOwners}</span>
+                  </div>
+                  <div style={styles.revSummaryRow}>
+                    <span style={styles.revSummaryLabel}>Break even (6 subs @ Basic)</span>
+                    <span style={{ ...styles.revSummaryVal, color: activeOwners >= 6 ? '#27500A' : '#854F0B' }}>
+                      {activeOwners >= 6 ? '✅ Achieved' : `${6 - activeOwners} more needed`}
                     </span>
                   </div>
-                )
-              })}
-            </div>
+                </div>
+
+                <h3 style={{ fontSize: 14, fontWeight: 600, margin: '20px 0 10px' }}>Per-owner breakdown</h3>
+                <div style={styles.tableWrap}>
+                  <table style={styles.table}>
+                    <thead>
+                      <tr>
+                        <th style={styles.th}>Owner</th>
+                        <th style={styles.th}>Plan</th>
+                        <th style={styles.th}>Status</th>
+                        <th style={{ ...styles.th, textAlign: 'right' }}>Monthly</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {owners.map(o => {
+                        const plan = PLANS.find(p => p.key === o.subscription_plan) || PLANS[0]
+                        const sc   = STATUS_COLORS[o.subscription_status] || STATUS_COLORS.active
+                        return (
+                          <tr key={o.id}>
+                            <td style={{ ...styles.td, fontWeight: 600 }}>{o.full_name}</td>
+                            <td style={styles.td}>
+                              {plan.label}
+                              {o.custom_price != null && <span style={{ color: '#854F0B', fontSize: 11 }}> (custom)</span>}
+                            </td>
+                            <td style={styles.td}>
+                              <span style={{ ...styles.badge, background: sc.bg, color: sc.color }}>{o.subscription_status}</span>
+                            </td>
+                            <td style={{ ...styles.td, textAlign: 'right', fontWeight: 500,
+                              color: o.subscription_status === 'active' ? '#27500A' : '#999' }}>
+                              {o.subscription_status === 'active' ? `₹${effectivePrice(o)}` : '—'}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {reportView === 'payments' && (
+              <div>
+                <div style={styles.filterRow}>
+                  <div style={styles.segment}>
+                    {[['monthly', 'Month'], ['yearly', 'Year'], ['custom', 'Custom dates']].map(([k, label]) => (
+                      <button key={k} onClick={() => setPeriodMode(k)}
+                        style={{ ...styles.segBtn, ...(periodMode === k ? styles.segBtnActive : {}) }}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {periodMode === 'monthly' && (
+                    <input type="month" value={month} style={styles.filterInput}
+                      onChange={e => { if (e.target.value) setMonth(e.target.value) }} />
+                  )}
+                  {periodMode === 'yearly' && (
+                    <select value={year} onChange={e => setYear(Number(e.target.value))} style={styles.filterInput}>
+                      {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
+                    </select>
+                  )}
+                  {periodMode === 'custom' && (
+                    <>
+                      <input type="date" value={customFrom} style={styles.filterInput}
+                        onChange={e => setCustomFrom(e.target.value)} />
+                      <span style={{ fontSize: 13, color: '#666' }}>to</span>
+                      <input type="date" value={customTo} style={styles.filterInput}
+                        onChange={e => setCustomTo(e.target.value)} />
+                    </>
+                  )}
+                  <button onClick={() => exportCsv(paymentRows, `stayease-payments-${range.start}-to-${range.end}.csv`)}
+                    disabled={paymentRows.length === 0} style={styles.exportBtn}>⬇ Export CSV</button>
+                </div>
+
+                <div style={styles.revenueGrid}>
+                  <div style={styles.revenueCard}>
+                    <p style={styles.revPlanName}>Total collected</p>
+                    <p style={{ ...styles.revTotal, fontSize: 20, color: '#27500A' }}>{rupees(payCollected)}</p>
+                  </div>
+                  <div style={styles.revenueCard}>
+                    <p style={styles.revPlanName}>Total refunded</p>
+                    <p style={{ ...styles.revTotal, fontSize: 20, color: '#791F1F' }}>{rupees(payRefunded)}</p>
+                  </div>
+                  <div style={styles.revenueCard}>
+                    <p style={styles.revPlanName}>Net collected</p>
+                    <p style={{ ...styles.revTotal, fontSize: 20 }}>{rupees(payCollected - payRefunded)}</p>
+                  </div>
+                </div>
+
+                <div style={styles.toolbar}>
+                  <input placeholder="Search by tenant or PG" value={paySearch}
+                    onChange={e => setPaySearch(e.target.value)} style={styles.searchInput} />
+                  <select value={payStatus} onChange={e => setPayStatus(e.target.value)} style={styles.filterInput}>
+                    <option value="all">All payments</option>
+                    <option value="success">Success</option>
+                    <option value="refunded">Refunded</option>
+                    <option value="failed">Failed</option>
+                  </select>
+                  <span style={styles.countText}>{paymentRows.length} row{paymentRows.length !== 1 ? 's' : ''}</span>
+                </div>
+
+                {payError && <p style={styles.fieldError}>Could not load payments: {payError}</p>}
+
+                {payLoading ? <p style={{ color: '#666', fontSize: 14 }}>Loading payments…</p> :
+                  paymentRows.length === 0 ? <p style={{ color: '#666', fontSize: 14 }}>No payments in this period.</p> : (
+                  <div style={styles.tableWrap}>
+                    <table style={styles.table}>
+                      <thead>
+                        <tr>
+                          {['Date', 'Tenant', 'PG', 'Month', 'Mode', 'Reference', 'Amount', 'Status'].map(h => (
+                            <th key={h} style={{ ...styles.th, textAlign: h === 'Amount' ? 'right' : 'left' }}>{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {paymentRows.map(r => {
+                          const sc = PAY_COLORS[r.status] || PAY_COLORS.failed
+                          return (
+                            <tr key={r.id}>
+                              <td style={styles.td}>{r.date}</td>
+                              <td style={{ ...styles.td, fontWeight: 600 }}>{r.tenant}</td>
+                              <td style={styles.td}>{r.pg}</td>
+                              <td style={styles.td}>{r.month}</td>
+                              <td style={styles.td}>{r.mode}</td>
+                              <td style={styles.td}>{r.reference}</td>
+                              <td style={{ ...styles.td, textAlign: 'right', fontWeight: 600 }}>{rupees(r.amount)}</td>
+                              <td style={styles.td}>
+                                <span style={{ ...styles.badge, background: sc.bg, color: sc.color }}>{r.status}</span>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -739,6 +966,23 @@ const styles = {
   addBtn: { marginLeft: 'auto', padding: '8px 16px', fontSize: 13, fontWeight: 500, borderRadius: 8, border: 'none', background: '#1D9E75', color: 'white', cursor: 'pointer' },
   msgBar: { background: '#E1F5EE', color: '#0F6E56', fontSize: 13, fontWeight: 500, padding: '10px 24px' },
   content: { maxWidth: 1000, margin: '0 auto', padding: '24px' },
+  subTabs: { display: 'flex', gap: 6, marginBottom: 14 },
+  subTab: { padding: '7px 14px', fontSize: 13, borderRadius: 999, border: '1px solid #ddd', background: 'white', cursor: 'pointer', color: '#555' },
+  subTabActive: { background: '#1D9E75', color: 'white', border: '1px solid #1D9E75' },
+  noteText: { fontSize: 12, color: '#888', margin: '0 0 12px' },
+  filterRow: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 },
+  segment: { display: 'inline-flex', background: '#F1EFE8', borderRadius: 10, padding: 3 },
+  segBtn: { padding: '7px 14px', fontSize: 13, border: 'none', background: 'transparent', borderRadius: 8, cursor: 'pointer', color: '#555' },
+  segBtnActive: { background: 'white', color: '#111', boxShadow: '0 1px 2px rgba(0,0,0,0.08)' },
+  filterInput: { padding: '8px 12px', fontSize: 13, borderRadius: 8, border: '1px solid #ddd', background: 'white' },
+  exportBtn: { marginLeft: 'auto', padding: '8px 14px', fontSize: 13, fontWeight: 500, borderRadius: 8, border: '1px solid #ddd', background: 'white', color: '#333', cursor: 'pointer' },
+  toolbar: { display: 'flex', gap: 10, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' },
+  searchInput: { padding: '8px 12px', fontSize: 13, borderRadius: 8, border: '1px solid #ddd', minWidth: 240 },
+  countText: { fontSize: 12, color: '#888', marginLeft: 'auto' },
+  tableWrap: { background: 'white', borderRadius: 12, overflowX: 'auto' },
+  table: { width: '100%', borderCollapse: 'collapse', fontSize: 13, minWidth: 640 },
+  th: { textAlign: 'left', padding: '10px 12px', background: '#F8F7F4', color: '#666', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em', borderBottom: '1px solid #eee', whiteSpace: 'nowrap' },
+  td: { padding: '10px 12px', borderBottom: '1px solid #f3f3f3', whiteSpace: 'nowrap' },
   ownerCard: { background: 'white', borderRadius: 12, padding: '16px 18px', border: '1px solid #eee' },
   ownerCardInactive: { opacity: 0.7, background: '#fafafa' },
   ownerCardTop: { display: 'flex', gap: 12, alignItems: 'flex-start' },
@@ -756,7 +1000,7 @@ const styles = {
   editPanelRow: { display: 'flex', gap: 20, flexWrap: 'wrap' },
   planBtn: { flex: 1, padding: '10px 8px', fontSize: 13, fontWeight: 500, borderRadius: 8, border: '2px solid #ddd', background: 'white', cursor: 'pointer', textAlign: 'center', lineHeight: 1.6 },
   planBtnActive: { borderColor: '#1D9E75', background: '#E1F5EE', color: '#0F6E56' },
-  revenueGrid: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginBottom: 16 },
+  revenueGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 12, marginBottom: 16 },
   revenueCard: { background: 'white', borderRadius: 12, padding: '16px 18px' },
   revPlanName: { fontSize: 13, fontWeight: 600, margin: '0 0 6px', color: '#444' },
   revPrice: { fontSize: 20, fontWeight: 700, margin: '0 0 4px', color: '#1D9E75' },
@@ -766,9 +1010,6 @@ const styles = {
   revSummaryRow: { display: 'flex', justifyContent: 'space-between', padding: '6px 0', fontSize: 14 },
   revSummaryLabel: { color: '#666' },
   revSummaryVal: { fontWeight: 600 },
-  ownerRevTable: { background: 'white', borderRadius: 12, overflow: 'hidden' },
-  revTableHeader: { display: 'flex', padding: '10px 16px', background: '#F8F7F4', fontSize: 12, fontWeight: 600, color: '#666' },
-  revTableRow: { display: 'flex', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid #f0f0f0' },
   badge: { fontSize: 11, padding: '2px 8px', borderRadius: 99, fontWeight: 500 },
   overlay: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 },
   modal: { background: 'white', borderRadius: 12, padding: 24, width: 420, maxHeight: '85vh', overflowY: 'auto' },

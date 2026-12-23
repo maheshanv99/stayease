@@ -94,15 +94,15 @@ export default function OwnerDashboard() {
   const occupancyPct = stats.totalBeds > 0 ? Math.round((stats.occupiedBeds / stats.totalBeds) * 100) : 0
 
   const allTabs = [
-    { key: 'rooms',      label: '🏠 Rooms',      always: true },
-    { key: 'tenants',    label: '👤 Tenants',     always: true, badge: pendingCount },
-    { key: 'invoices',   label: '🧾 Invoices',    flag: 'invoices' },
-    { key: 'food',       label: '🍱 Food',        flag: 'food_management' },
-    { key: 'reports',    label: '📊 Reports',     flag: 'reports' },
-    { key: 'maintenance',label: '🔧 Maintenance', flag: 'maintenance' },
-    { key: 'charges',    label: '⚡ Charges',     flag: 'extra_charges' },
-    { key: 'message',    label: '📣 Message',     always: true },
-    { key: 'settings',   label: '⚙️ Settings',    always: true },
+    { key: 'rooms',      label: '🏠 Rooms',               always: true },
+    { key: 'tenants',    label: '👤 Tenants',              always: true, badge: pendingCount },
+    { key: 'invoices',   label: '🧾 Invoices',             flag: 'invoices' },
+    { key: 'food',       label: '🍱 Meals',                flag: 'food_management' },
+    { key: 'reports',    label: '📊 Reports',              flag: 'reports' },
+    { key: 'maintenance',label: '🔧 Maintenance requests', flag: 'maintenance' },
+    { key: 'charges',    label: '⚡ Extra charges',        flag: 'extra_charges' },
+    { key: 'message',    label: '📣 Communicate',          always: true },
+    { key: 'settings',   label: '⚙️ Settings',             always: true },
   ]
   const visibleTabs = allTabs.filter(t => t.always || flags[t.flag])
 

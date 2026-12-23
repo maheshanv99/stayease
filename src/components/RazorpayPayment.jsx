@@ -6,6 +6,15 @@ export default function RazorpayPayment({ invoice, tenant, onSuccess }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr]   = useState('')
 
+  // Only the unpaid part is charged
+  const balance = Math.max(
+    0,
+    Math.round((Number(invoice.total_amount || 0) - Number(invoice.amount_paid || 0)) * 100) / 100
+  )
+  const isPartial = Number(invoice.amount_paid || 0) > 0
+
+  if (balance <= 0) return null
+
   async function pay() {
     setErr('')
     setBusy(true)
@@ -14,11 +23,11 @@ export default function RazorpayPayment({ invoice, tenant, onSuccess }) {
         throw new Error('Payment page did not load. Refresh the page and try again.')
       }
 
-      // 1. Create the order on the server
+      // 1. Create the order on the server for the balance only
       const { data: order, error: orderErr } = await supabase.functions.invoke('create-order', {
         body: {
           invoiceId: invoice.id,
-          amount: invoice.total_amount,
+          amount: balance,
           tenantName: tenant.full_name,
           tenantEmail: tenant.email || '',
           tenantPhone: tenant.phone,
@@ -55,7 +64,7 @@ export default function RazorpayPayment({ invoice, tenant, onSuccess }) {
               invoiceId: invoice.id,
               tenantId: tenant.id,
               propertyId: tenant.property_id,
-              amount: invoice.total_amount,
+              amount: balance,
             },
           })
           setBusy(false)
@@ -73,10 +82,14 @@ export default function RazorpayPayment({ invoice, tenant, onSuccess }) {
     }
   }
 
+  const label = isPartial
+    ? `💳 Pay balance ₹${balance.toLocaleString('en-IN')}`
+    : `💳 Pay ₹${balance.toLocaleString('en-IN')}`
+
   return (
     <div>
       <button onClick={pay} disabled={busy} style={styles.payBtn}>
-        {busy ? 'Opening payment...' : `💳 Pay ₹${invoice.total_amount.toLocaleString('en-IN')}`}
+        {busy ? 'Opening payment...' : label}
       </button>
       {err && <p style={styles.err}>{err}</p>}
     </div>

@@ -7,15 +7,43 @@ import RazorpayPayment from '../components/RazorpayPayment'
 const TABS = [
   { key: 'home',        label: '🏠 Home' },
   { key: 'invoices',    label: '🧾 Invoices' },
-  { key: 'maintenance', label: '🔧 Maintenance' },
+  { key: 'maintenance', label: '🔧 Maintenance requests' },
   { key: 'profile',     label: '👤 Profile' },
 ]
 
-const STATUS_COLORS = {
+const REQUEST_COLORS = {
   open:        { bg: '#FAEEDA', color: '#854F0B' },
   in_progress: { bg: '#E6F1FB', color: '#185FA5' },
   resolved:    { bg: '#EAF3DE', color: '#27500A' },
   closed:      { bg: '#f0f0f0', color: '#666' },
+}
+
+const INVOICE_COLORS = {
+  paid:    { bg: '#EAF3DE', color: '#27500A' },
+  pending: { bg: '#FAEEDA', color: '#854F0B' },
+  overdue: { bg: '#FCEBEB', color: '#791F1F' },
+  waived:  { bg: '#F1EFE8', color: '#555' },
+}
+
+const pad = n => String(n).padStart(2, '0')
+const todayStr = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+const rupees = n => `₹${Number(n || 0).toLocaleString('en-IN')}`
+const fmtDate = s => s
+  ? new Date(s.length === 10 ? s + 'T00:00:00' : s).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+  : '—'
+const fmtMonth = s => s ? new Date(s + 'T00:00:00').toLocaleString('en-IN', { month: 'long', year: 'numeric' }) : '—'
+const balanceOf = inv => Math.max(0, Number(inv.total_amount || 0) - Number(inv.amount_paid || 0))
+const daysLate = due => Math.max(0, Math.floor((new Date(todayStr() + 'T00:00:00') - new Date(due + 'T00:00:00')) / 86400000))
+
+// Status from balance and due date (stored status stays 'pending' until fully paid)
+function effectiveStatus(inv) {
+  if (inv.status === 'waived') return 'waived'
+  if (balanceOf(inv) <= 0) return 'paid'
+  if (inv.due_date < todayStr()) return 'overdue'
+  return 'pending'
 }
 
 export default function TenantDashboard() {
@@ -35,7 +63,7 @@ export default function TenantDashboard() {
   const [mCategory, setMCategory]   = useState('')
   const [mDesc, setMDesc]           = useState('')
   const [mSaving, setMSaving]       = useState(false)
-  const [mMsg, setMMss]             = useState('')
+  const [mMsg, setMMsg]             = useState('')
 
   useEffect(() => { loadAll() }, [])
 
@@ -83,17 +111,23 @@ export default function TenantDashboard() {
     setMTitle(''); setMDesc('')
     setMSaving(false)
     setShowRaise(false)
-    setMMss('✓ Request raised! Your owner will be notified.')
-    setTimeout(() => setMMss(''), 3000)
+    setMMsg('✓ Request raised! Your owner will be notified.')
+    setTimeout(() => setMMsg(''), 3000)
     const { data } = await supabase.from('maintenance_requests').select('*').eq('tenant_id', tenant.id).order('created_at', { ascending: false })
     setRequests(data || [])
   }
 
   const latestInvoice = invoices[0]
-  const pendingInvoices = invoices.filter(i => i.status === 'pending' || i.status === 'overdue')
-  const totalPending = pendingInvoices.reduce((s, i) => s + i.total_amount, 0)
-  // Oldest unpaid invoice is paid first
-  const oldestDue = pendingInvoices[pendingInvoices.length - 1]
+
+  // Unpaid invoices, oldest first (this is the order they should be paid in)
+  const unpaidInvoices = invoices
+    .filter(i => balanceOf(i) > 0 && i.status !== 'waived')
+    .sort((a, b) => a.billing_month.localeCompare(b.billing_month))
+  const paidInvoices = invoices.filter(i => balanceOf(i) <= 0 || i.status === 'waived')
+
+  const totalDue = unpaidInvoices.reduce((s, i) => s + balanceOf(i), 0)
+  const overdueCount = unpaidInvoices.filter(i => effectiveStatus(i) === 'overdue').length
+  const oldestDue = unpaidInvoices[0]
 
   if (loading) return (
     <div style={styles.page}>
@@ -119,6 +153,41 @@ export default function TenantDashboard() {
       </div>
     </div>
   )
+
+  function InvoiceRow({ inv }) {
+    const status = effectiveStatus(inv)
+    const bal = balanceOf(inv)
+    const paid = Number(inv.amount_paid || 0)
+    const sc = INVOICE_COLORS[status] || INVOICE_COLORS.pending
+    const late = status === 'overdue' ? daysLate(inv.due_date) : 0
+
+    return (
+      <div style={styles.invoiceRow}>
+        <div style={styles.invoiceTop}>
+          <div style={{ flex: 1 }}>
+            <p style={styles.invoiceName}>{fmtMonth(inv.billing_month)}</p>
+            <p style={styles.invoiceSub}>
+              Due {fmtDate(inv.due_date)}
+              {late > 0 && <span style={{ color: '#791F1F', fontWeight: 600 }}> · {late} day{late !== 1 ? 's' : ''} late</span>}
+              {inv.paid_at ? ` · Paid ${fmtDate(inv.paid_at)}` : ''}
+            </p>
+            {paid > 0 && bal > 0 && (
+              <p style={styles.invoiceSub}>Paid {rupees(paid)} of {rupees(inv.total_amount)} · Balance {rupees(bal)}</p>
+            )}
+          </div>
+          <span style={{ ...styles.statusBadge, background: sc.bg, color: sc.color }}>
+            {status === 'paid' ? 'Paid' : status === 'overdue' ? 'Overdue' : status === 'waived' ? 'Waived' : 'Pending'}
+          </span>
+          <span style={styles.invoiceAmount}>{rupees(inv.total_amount)}</span>
+        </div>
+        {bal > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <RazorpayPayment invoice={inv} tenant={tenant} onSuccess={loadAll} />
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div style={styles.page}>
@@ -149,16 +218,18 @@ export default function TenantDashboard() {
             {/* Room info card */}
             <div style={styles.roomCard}>
               <p style={styles.roomCardLabel}>Room {tenant?.rooms?.room_number} · Bed {tenant?.bed_number} · {tenant?.rooms?.sharing_type}</p>
-              <p style={styles.roomCardRent}>₹{tenant?.rooms?.base_rent?.toLocaleString('en-IN')}<span style={{ fontSize: 14, fontWeight: 400 }}>/month</span></p>
+              <p style={styles.roomCardRent}>{rupees(tenant?.rooms?.base_rent)}<span style={{ fontSize: 14, fontWeight: 400 }}>/month</span></p>
               <p style={styles.roomCardAddress}>{tenant?.pg_properties?.address}</p>
             </div>
 
-            {/* Pending dues */}
-            {totalPending > 0 && (
+            {/* Dues */}
+            {totalDue > 0 && (
               <div style={styles.dueCard}>
                 <div style={{ flex: 1 }}>
-                  <p style={styles.dueLabel}>Total dues pending</p>
-                  <p style={styles.dueAmount}>₹{totalPending.toLocaleString('en-IN')}</p>
+                  <p style={styles.dueLabel}>
+                    {overdueCount > 0 ? `${overdueCount} overdue · ` : ''}Total dues pending
+                  </p>
+                  <p style={styles.dueAmount}>{rupees(totalDue)}</p>
                   {oldestDue && (
                     <div style={{ marginTop: 10 }}>
                       <RazorpayPayment invoice={oldestDue} tenant={tenant} onSuccess={loadAll} />
@@ -173,9 +244,9 @@ export default function TenantDashboard() {
             {latestInvoice && (
               <div style={styles.card}>
                 <p style={styles.cardTitle}>
-                  Latest invoice — {new Date(latestInvoice.billing_month).toLocaleString('en-IN', { month: 'long', year: 'numeric' })}
-                  <span style={{ ...styles.statusBadge, background: latestInvoice.status === 'paid' ? '#EAF3DE' : '#FAEEDA', color: latestInvoice.status === 'paid' ? '#27500A' : '#854F0B' }}>
-                    {latestInvoice.status}
+                  Latest invoice — {fmtMonth(latestInvoice.billing_month)}
+                  <span style={{ ...styles.statusBadge, background: INVOICE_COLORS[effectiveStatus(latestInvoice)]?.bg, color: INVOICE_COLORS[effectiveStatus(latestInvoice)]?.color }}>
+                    {effectiveStatus(latestInvoice) === 'paid' ? 'Paid' : effectiveStatus(latestInvoice) === 'overdue' ? 'Overdue' : 'Pending'}
                   </span>
                 </p>
                 {[
@@ -188,25 +259,37 @@ export default function TenantDashboard() {
                   <div key={r.label} style={styles.breakdownRow}>
                     <span style={{ color: r.green ? '#1D9E75' : '#666' }}>{r.label}</span>
                     <span style={{ color: r.green ? '#1D9E75' : undefined }}>
-                      {r.green ? '− ' : ''}₹{Math.abs(r.val).toLocaleString('en-IN')}
+                      {r.green ? '− ' : ''}{rupees(Math.abs(r.val))}
                     </span>
                   </div>
                 ))}
                 <div style={{ ...styles.breakdownRow, fontWeight: 600, fontSize: 16, borderTop: '1px solid #f0f0f0', paddingTop: 8, marginTop: 4 }}>
                   <span>Total</span>
-                  <span>₹{latestInvoice.total_amount.toLocaleString('en-IN')}</span>
+                  <span>{rupees(latestInvoice.total_amount)}</span>
                 </div>
+                {Number(latestInvoice.amount_paid || 0) > 0 && balanceOf(latestInvoice) > 0 && (
+                  <>
+                    <div style={styles.breakdownRow}>
+                      <span style={{ color: '#666' }}>Paid so far</span>
+                      <span>{rupees(latestInvoice.amount_paid)}</span>
+                    </div>
+                    <div style={{ ...styles.breakdownRow, fontWeight: 600, color: '#B45309', borderBottom: 'none' }}>
+                      <span>Balance</span>
+                      <span>{rupees(balanceOf(latestInvoice))}</span>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
-            {/* Extra charges this month */}
+            {/* Recent extra charges */}
             {extraCharges.length > 0 && (
               <div style={styles.card}>
                 <p style={styles.cardTitle}>Recent extra charges</p>
                 {extraCharges.slice(0, 5).map(c => (
                   <div key={c.id} style={styles.breakdownRow}>
                     <span style={{ color: '#666' }}>{c.label}{c.notes ? ` (${c.notes})` : ''}</span>
-                    <span>₹{c.amount.toLocaleString('en-IN')}</span>
+                    <span>{rupees(c.amount)}</span>
                   </div>
                 ))}
               </div>
@@ -219,7 +302,7 @@ export default function TenantDashboard() {
                 {requests.filter(r => r.status === 'open' || r.status === 'in_progress').map(r => (
                   <div key={r.id} style={styles.breakdownRow}>
                     <span>{r.title}</span>
-                    <span style={{ ...styles.statusBadge, background: STATUS_COLORS[r.status]?.bg, color: STATUS_COLORS[r.status]?.color }}>
+                    <span style={{ ...styles.statusBadge, background: REQUEST_COLORS[r.status]?.bg, color: REQUEST_COLORS[r.status]?.color }}>
                       {r.status.replace('_', ' ')}
                     </span>
                   </div>
@@ -231,41 +314,31 @@ export default function TenantDashboard() {
 
         {/* ── INVOICES ── */}
         {activeTab === 'invoices' && (
-          <div style={styles.card}>
-            <p style={styles.cardTitle}>All invoices</p>
-            {invoices.length === 0 ? <p style={styles.empty}>No invoices yet.</p> :
-              invoices.map(inv => {
-                const isPaid = inv.status === 'paid'
-                return (
-                  <div key={inv.id} style={{ borderBottom: '1px solid #f5f5f5', padding: '10px 0' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <div style={{ flex: 1 }}>
-                        <p style={styles.invoiceName}>
-                          {new Date(inv.billing_month).toLocaleString('en-IN', { month: 'long', year: 'numeric' })}
-                        </p>
-                        <p style={styles.invoiceSub}>
-                          Due {new Date(inv.due_date).toLocaleDateString('en-IN')}
-                          {inv.paid_at ? ` · Paid ${new Date(inv.paid_at).toLocaleDateString('en-IN')}` : ''}
-                        </p>
-                      </div>
-                      <span style={{ ...styles.statusBadge, background: isPaid ? '#EAF3DE' : inv.status === 'overdue' ? '#FCEBEB' : '#FAEEDA', color: isPaid ? '#27500A' : inv.status === 'overdue' ? '#791F1F' : '#854F0B' }}>
-                        {inv.status}
-                      </span>
-                      <span style={{ fontSize: 15, fontWeight: 600 }}>₹{inv.total_amount.toLocaleString('en-IN')}</span>
-                    </div>
-                    {!isPaid && (
-                      <div style={{ marginTop: 8 }}>
-                        <RazorpayPayment invoice={inv} tenant={tenant} onSuccess={loadAll} />
-                      </div>
-                    )}
+          <>
+            {invoices.length === 0 ? (
+              <div style={styles.card}>
+                <p style={styles.empty}>No invoices yet. Your first bill will appear here once your owner generates it.</p>
+              </div>
+            ) : (
+              <>
+                {unpaidInvoices.length > 0 && (
+                  <div style={styles.card}>
+                    <p style={styles.cardTitle}>To pay</p>
+                    {unpaidInvoices.map(inv => <InvoiceRow key={inv.id} inv={inv} />)}
                   </div>
-                )
-              })
-            }
-          </div>
+                )}
+                {paidInvoices.length > 0 && (
+                  <div style={styles.card}>
+                    <p style={styles.cardTitle}>Paid</p>
+                    {paidInvoices.map(inv => <InvoiceRow key={inv.id} inv={inv} />)}
+                  </div>
+                )}
+              </>
+            )}
+          </>
         )}
 
-        {/* ── MAINTENANCE ── */}
+        {/* ── MAINTENANCE REQUESTS ── */}
         {activeTab === 'maintenance' && (
           <>
             <div style={styles.sectionHeader}>
@@ -277,14 +350,14 @@ export default function TenantDashboard() {
 
             {requests.length === 0 ? <p style={styles.empty}>No maintenance requests yet.</p> :
               requests.map(r => {
-                const sc = STATUS_COLORS[r.status] || STATUS_COLORS.open
+                const sc = REQUEST_COLORS[r.status] || REQUEST_COLORS.open
                 return (
                   <div key={r.id} style={styles.card}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                       <div>
                         <p style={{ margin: '0 0 4px', fontSize: 14, fontWeight: 500 }}>{r.title}</p>
                         <p style={{ margin: 0, fontSize: 12, color: '#666' }}>
-                          {r.category} · {new Date(r.created_at).toLocaleDateString('en-IN')}
+                          {r.category} · {fmtDate(r.created_at)}
                         </p>
                         {r.description && <p style={{ margin: '6px 0 0', fontSize: 13, color: '#555' }}>{r.description}</p>}
                         {r.resolved_notes && (
@@ -347,8 +420,8 @@ export default function TenantDashboard() {
               { label: 'Email', val: tenant?.email || profile?.email },
               { label: 'Room', val: `Room ${tenant?.rooms?.room_number} · Bed ${tenant?.bed_number}` },
               { label: 'Sharing', val: tenant?.rooms?.sharing_type },
-              { label: 'Move-in', val: tenant?.move_in_date ? new Date(tenant.move_in_date).toLocaleDateString('en-IN') : '—' },
-              { label: 'Advance paid', val: tenant?.advance_amount ? `₹${tenant.advance_amount.toLocaleString('en-IN')}` : '₹0' },
+              { label: 'Move-in', val: tenant?.move_in_date ? fmtDate(tenant.move_in_date) : '—' },
+              { label: 'Advance paid', val: tenant?.advance_amount ? rupees(tenant.advance_amount) : '₹0' },
               { label: 'PG', val: tenant?.pg_properties?.name },
               { label: 'Address', val: tenant?.pg_properties?.address },
             ].map(row => (
@@ -390,8 +463,11 @@ const styles = {
   card: { background: 'white', borderRadius: 12, padding: '14px 16px', marginBottom: 12 },
   cardTitle: { fontSize: 13, fontWeight: 600, margin: '0 0 10px', color: '#444', display: 'flex', alignItems: 'center', gap: 8 },
   breakdownRow: { display: 'flex', justifyContent: 'space-between', fontSize: 13, padding: '6px 0', borderBottom: '1px solid #f5f5f5' },
+  invoiceRow: { borderBottom: '1px solid #f5f5f5', padding: '12px 0' },
+  invoiceTop: { display: 'flex', alignItems: 'center', gap: 10 },
   invoiceName: { margin: 0, fontSize: 14, fontWeight: 500 },
   invoiceSub: { margin: '2px 0 0', fontSize: 12, color: '#666' },
+  invoiceAmount: { fontSize: 15, fontWeight: 600, minWidth: 80, textAlign: 'right' },
   statusBadge: { fontSize: 11, padding: '2px 8px', borderRadius: 99, fontWeight: 500, whiteSpace: 'nowrap' },
   sectionHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
   sectionTitle: { fontSize: 15, fontWeight: 600, margin: 0 },

@@ -26,9 +26,15 @@ function validateEmail(email) {
   return ''
 }
 
+// Rent this tenant pays: their own rent if set, otherwise the room rent
+function effectiveRent(t) {
+  return Number(t.custom_rent ?? t.rooms?.base_rent ?? 0)
+}
+
 export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 'StayEase' }) {
   const [tenants, setTenants]             = useState([])
   const [rooms, setRooms]                 = useState([])
+  const [plans, setPlans]                 = useState([])
   const [loading, setLoading]             = useState(true)
   const [showAddTenant, setShowAddTenant] = useState(false)
   const [editTenant, setEditTenant]       = useState(null)
@@ -42,10 +48,15 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
   const [email, setEmail]                 = useState('')
   const [selectedRoomId, setSelectedRoomId] = useState('')
   const [bedNumber, setBedNumber]         = useState(1)
+  const [rentOverride, setRentOverride]   = useState('')
   const [moveInDate, setMoveInDate]       = useState(() => new Date().toISOString().slice(0, 10))
   const [advanceAmount, setAdvanceAmount] = useState('')
   const [advanceMonths, setAdvanceMonths] = useState(1)
   const [advanceNotes, setAdvanceNotes]   = useState('')
+  const [mealPlanId, setMealPlanId]       = useState('')
+  const [mealB, setMealB]                 = useState(false)
+  const [mealL, setMealL]                 = useState(false)
+  const [mealD, setMealD]                 = useState(false)
   const [error, setError]                 = useState('')
   const [saving, setSaving]               = useState(false)
 
@@ -55,6 +66,7 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
   const [eEmail, setEEmail]               = useState('')
   const [eRoomId, setERoomId]             = useState('')
   const [eBed, setEBed]                   = useState(1)
+  const [eRent, setERent]                 = useState('')
   const [eAdvance, setEAdvance]           = useState('')
   const [eAdvanceNotes, setEAdvanceNotes] = useState('')
   const [editSaving, setEditSaving]       = useState(false)
@@ -67,7 +79,7 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
   const [moveOutDate, setMoveOutDate]     = useState(() => new Date().toISOString().slice(0, 10))
   const [vacateSaving, setVacateSaving]   = useState(false)
 
-  useEffect(() => { if (propertyId) { loadTenants(); loadRooms() } }, [propertyId])
+  useEffect(() => { if (propertyId) { loadTenants(); loadRooms(); loadPlans() } }, [propertyId])
 
   async function loadTenants() {
     setLoading(true)
@@ -84,6 +96,12 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
     const { data } = await supabase.from('rooms').select('*')
       .eq('property_id', propertyId).order('room_number', { ascending: true })
     setRooms(data || [])
+  }
+
+  async function loadPlans() {
+    const { data } = await supabase.from('food_plans').select('*')
+      .eq('property_id', propertyId).order('name', { ascending: true })
+    setPlans(data || [])
   }
 
   // Beds in a room that are free. excludeId ignores one tenant (used when editing them).
@@ -133,6 +151,16 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
       return
     }
 
+    if (rentOverride !== '' && !(parseInt(rentOverride) > 0)) {
+      setError('Rent must be more than 0, or leave it blank to use the room rent.')
+      return
+    }
+
+    if (mealPlanId && !(mealB || mealL || mealD)) {
+      setError('Pick at least one meal (B, L or D) for the meal plan, or choose "No meal plan".')
+      return
+    }
+
     saveTenant()
   }
 
@@ -145,12 +173,27 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
       bed_number: bedNumber, full_name: fullName,
       phone: cleanPhone,
       email: email || null, move_in_date: moveInDate,
+      custom_rent: rentOverride !== '' ? parseInt(rentOverride) : null,
       advance_amount: parseInt(advanceAmount) || 0,
       advance_months: advanceMonths, advance_notes: advanceNotes || null,
       status: 'active',
     }).select().single()
 
     if (tenantError) { setError(tenantError.message); setSaving(false); return }
+
+    // Save the meal plan if one was picked
+    if (mealPlanId) {
+      const { error: foodErr } = await supabase.from('tenant_food_subs').insert({
+        tenant_id: tenantData.id,
+        plan_id: mealPlanId,
+        breakfast: mealB,
+        lunch: mealL,
+        dinner: mealD,
+      })
+      if (foodErr) {
+        alert(`Tenant added, but the meal plan was not saved:\n\n${foodErr.message}\n\nSet it from the Meals tab.`)
+      }
+    }
 
     // Create the login only when an email is given
     let loginResult = null
@@ -173,8 +216,9 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
 
   function resetAddForm() {
     setFullName(''); setPhone(''); setEmail(''); setSelectedRoomId('')
-    setBedNumber(1); setAdvanceAmount(''); setAdvanceMonths(1)
-    setAdvanceNotes(''); setError('')
+    setBedNumber(1); setRentOverride(''); setAdvanceAmount(''); setAdvanceMonths(1)
+    setAdvanceNotes(''); setMealPlanId(''); setMealB(false); setMealL(false); setMealD(false)
+    setError('')
   }
 
   async function makeLogin(t) {
@@ -193,7 +237,9 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
     setEditTenant(tenant)
     setEName(tenant.full_name); setEPhone(tenant.phone)
     setEEmail(tenant.email || ''); setERoomId(tenant.room_id)
-    setEBed(tenant.bed_number); setEAdvance(tenant.advance_amount || '')
+    setEBed(tenant.bed_number)
+    setERent(tenant.custom_rent != null ? String(Number(tenant.custom_rent)) : '')
+    setEAdvance(tenant.advance_amount || '')
     setEAdvanceNotes(tenant.advance_notes || '')
     setEditError('')
   }
@@ -214,6 +260,11 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
       return
     }
 
+    if (eRent !== '' && !(parseInt(eRent) > 0)) {
+      setEditError('Rent must be more than 0, or leave it blank to use the room rent.')
+      return
+    }
+
     saveEdit()
   }
 
@@ -222,6 +273,7 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
     const update = {
       full_name: eName, phone: ePhone.replace(/\s/g, ''),
       room_id: eRoomId, bed_number: eBed,
+      custom_rent: eRent !== '' ? parseInt(eRent) : null,
       advance_amount: parseInt(eAdvance) || 0,
       advance_notes: eAdvanceNotes || null,
     }
@@ -296,7 +348,8 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
               <div style={{ flex: 1 }}>
                 <p style={styles.tenantName}>{t.full_name}</p>
                 <p style={styles.tenantSub}>
-                  Room {t.rooms?.room_number} · Bed {t.bed_number} · ₹{t.rooms?.base_rent?.toLocaleString('en-IN')}/mo
+                  Room {t.rooms?.room_number} · Bed {t.bed_number} · ₹{effectiveRent(t).toLocaleString('en-IN')}/mo
+                  {t.custom_rent != null && <span style={styles.customBadge}> · custom rent</span>}
                   {t.advance_amount > 0 && <span style={styles.advanceBadge}> · Advance ₹{t.advance_amount.toLocaleString('en-IN')}</span>}
                 </p>
                 <p style={styles.tenantSub}>
@@ -413,8 +466,37 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
                 </>
               )}
 
+              <div>
+                <label style={styles.label}>Monthly rent (₹) — optional</label>
+                <input style={styles.input} type="number" min="0"
+                  placeholder={selectedRoom ? `Room rent ₹${selectedRoom.base_rent.toLocaleString('en-IN')}` : 'Pick a room first'}
+                  value={rentOverride} onChange={e=>setRentOverride(e.target.value)} />
+                <p style={styles.hint}>Leave blank to use the room rent.</p>
+              </div>
+
               <label style={styles.label}>Move-in date</label>
               <input style={styles.input} type="date" value={moveInDate} onChange={e=>setMoveInDate(e.target.value)} required />
+
+              <div style={styles.advanceSection}>
+                <p style={styles.advanceSectionTitle}>🍱 Meal plan (optional)</p>
+                <select style={styles.input} value={mealPlanId} onChange={e=>setMealPlanId(e.target.value)}>
+                  <option value="">No meal plan</option>
+                  {plans.map(p => (
+                    <option key={p.id} value={p.id}>{p.name} · ₹{Number(p.monthly_price || 0).toLocaleString('en-IN')}/mo</option>
+                  ))}
+                </select>
+                {mealPlanId && (
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    {[['B', 'Breakfast', mealB, setMealB], ['L', 'Lunch', mealL, setMealL], ['D', 'Dinner', mealD, setMealD]].map(([k, label, on, set]) => (
+                      <button key={k} type="button" onClick={() => set(!on)}
+                        style={{ ...styles.mealBtn, ...(on ? styles.mealBtnActive : {}) }}>
+                        {on ? '✓ ' : ''}{label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {plans.length === 0 && <p style={styles.hint}>No meal plans yet. Add them on the Meals tab.</p>}
+              </div>
 
               <div style={styles.advanceSection}>
                 <p style={styles.advanceSectionTitle}>💰 Advance deposit</p>
@@ -492,6 +574,13 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
                   </select>
                 </div>
               )}
+              <div>
+                <label style={styles.label}>Monthly rent (₹)</label>
+                <input style={styles.input} type="number" min="0"
+                  placeholder={editRoom ? `Room rent ₹${editRoom.base_rent.toLocaleString('en-IN')} (leave blank)` : 'Leave blank to use room rent'}
+                  value={eRent} onChange={e=>setERent(e.target.value)} />
+                <p style={styles.hint}>Leave blank to use the room rent. Applies to invoices generated from now on.</p>
+              </div>
               <div style={styles.advanceSection}>
                 <p style={styles.advanceSectionTitle}>💰 Advance deposit</p>
                 <input style={styles.input} type="number" placeholder="Amount (₹)" min="0" value={eAdvance} onChange={e=>setEAdvance(e.target.value)} />
@@ -551,70 +640,4 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
             </div>
             <div style={{ background: refund>=0?'#EAF3DE':'#FCEBEB', borderRadius:10, padding:14, marginBottom:12 }}>
               <p style={{ fontSize:13, fontWeight:600, margin:'0 0 8px', color:refund>=0?'#27500A':'#791F1F' }}>💰 Refund calculation</p>
-              <div style={styles.refundRow}><span>Advance</span><span>₹{(vacateTenant.advance_amount||0).toLocaleString('en-IN')}</span></div>
-              {pendingRentTotal>0&&<div style={styles.refundRow}><span>Pending rent</span><span style={{color:'#D85A30'}}>− ₹{pendingRentTotal.toLocaleString('en-IN')}</span></div>}
-              {pendingChargesTotal>0&&<div style={styles.refundRow}><span>Pending charges</span><span style={{color:'#D85A30'}}>− ₹{pendingChargesTotal.toLocaleString('en-IN')}</span></div>}
-              {damageDeduction>0&&<div style={styles.refundRow}><span>Damage</span><span style={{color:'#D85A30'}}>− ₹{damageDeduction.toLocaleString('en-IN')}</span></div>}
-              <div style={{...styles.refundRow,fontWeight:700,fontSize:16,borderTop:'1px solid rgba(0,0,0,0.1)',paddingTop:8,marginTop:4}}>
-                <span>{refund>=0?'Refund':'Collect'}</span>
-                <span style={{color:refund>=0?'#27500A':'#791F1F'}}>₹{Math.abs(refund).toLocaleString('en-IN')}</span>
-              </div>
-            </div>
-            <div style={{ marginBottom: 8 }}>
-              <label style={styles.label}>Move-out date</label>
-              <input style={styles.input} type="date" value={moveOutDate} onChange={e=>setMoveOutDate(e.target.value)} />
-            </div>
-            <textarea style={{...styles.input,height:56,resize:'vertical',marginBottom:12}} placeholder="Handover notes..." value={vacateNotes} onChange={e=>setVacateNotes(e.target.value)} />
-            <div style={{ display:'flex', gap:8 }}>
-              <button onClick={()=>{setVacateTenant(null);setVacateData(null)}} style={styles.secondaryBtn}>Cancel</button>
-              <button onClick={confirmVacate} disabled={vacateSaving} style={{...styles.primaryBtn,background:'#D85A30',flex:2}}>
-                {vacateSaving?'Processing...':`Confirm · ${refund>=0?'Refund':'Collect'} ₹${Math.abs(refund).toLocaleString('en-IN')}`}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
-const styles = {
-  headerRow: { display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:10 },
-  sectionTitle: { fontSize:16, fontWeight:600, margin:0 },
-  primaryBtnSmall: { padding:'7px 14px', fontSize:13, fontWeight:500, borderRadius:8, border:'none', background:'#1D9E75', color:'white', cursor:'pointer' },
-  tenantList: { background:'white', borderRadius:10, overflow:'hidden' },
-  tenantRow: { display:'flex', alignItems:'center', gap:12, padding:'12px 16px', borderBottom:'1px solid #f0f0f0' },
-  avatar: { width:36, height:36, borderRadius:'50%', background:'#E1F5EE', color:'#0F6E56', display:'flex', alignItems:'center', justifyContent:'center', fontSize:13, fontWeight:600, flexShrink:0 },
-  tenantName: { margin:0, fontSize:14, fontWeight:500 },
-  tenantSub: { margin:'2px 0 0', fontSize:12, color:'#666' },
-  advanceBadge: { color:'#185FA5', fontWeight:500 },
-  inviteBtn: { fontSize:12, padding:'5px 10px', borderRadius:6, border:'1px solid #1D9E75', background:'#E1F5EE', color:'#0F6E56', cursor:'pointer', whiteSpace:'nowrap' },
-  linkedBadge: { fontSize:12, padding:'5px 10px', color:'#27500A', fontWeight:500, whiteSpace:'nowrap' },
-  editBtn: { fontSize:12, padding:'5px 10px', borderRadius:6, border:'1px solid #ddd', background:'white', cursor:'pointer', whiteSpace:'nowrap' },
-  vacateBtn: { fontSize:12, padding:'5px 10px', borderRadius:6, border:'1px solid #ddd', background:'white', cursor:'pointer', color:'#993C1D' },
-  overlay: { position:'fixed', inset:0, background:'rgba(0,0,0,0.5)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:100, padding:'20px 0', overflowY:'auto' },
-  modal: { background:'white', borderRadius:12, padding:24, width:400, maxHeight:'90vh', overflowY:'auto' },
-  label: { fontSize:12, color:'#666', display:'block', marginBottom:4 },
-  hint: { fontSize:11, color:'#999', margin:'3px 0 0' },
-  input: { padding:'9px 12px', fontSize:14, borderRadius:8, border:'1px solid #ddd', width:'100%', boxSizing:'border-box' },
-  hintOk: { fontSize:11, color:'#1D9E75', fontWeight:500, margin:'3px 0 0' },
-  unconfirmed: { color:'#854F0B', fontWeight:500 },
-  credBox: { background:'#F1EFE8', borderRadius:10, padding:'14px 16px', marginBottom:16 },
-  credTitle: { fontSize:12, fontWeight:600, color:'#666', margin:'0 0 10px', textTransform:'uppercase' },
-  credRow: { display:'flex', justifyContent:'space-between', alignItems:'center', padding:'6px 0', borderBottom:'1px solid #ddd' },
-  credLabel: { fontSize:13, color:'#666' },
-  credVal: { fontSize:14, fontWeight:500 },
-  advanceSection: { background:'#F1EFE8', borderRadius:10, padding:'12px 14px', display:'flex', flexDirection:'column', gap:8 },
-  advanceSectionTitle: { margin:'0 0 4px', fontSize:13, fontWeight:600 },
-  primaryBtn: { padding:'10px 18px', fontSize:14, fontWeight:500, borderRadius:8, border:'none', background:'#1D9E75', color:'white', cursor:'pointer', flex:1 },
-  secondaryBtn: { padding:'10px 18px', fontSize:14, borderRadius:8, border:'1px solid #ddd', background:'white', cursor:'pointer', flex:1 },
-  checkSection: { marginBottom:14 },
-  checkSectionTitle: { fontSize:13, fontWeight:600, margin:'0 0 8px' },
-  allClearText: { fontSize:13, color:'#27500A', margin:0 },
-  issueRow: { display:'flex', justifyContent:'space-between', alignItems:'center', padding:'5px 0', borderBottom:'1px solid #f0f0f0' },
-  issueBadge: { fontSize:11, padding:'2px 8px', borderRadius:99, background:'#FCEBEB', color:'#791F1F', fontWeight:500 },
-  checkRow: { display:'flex', alignItems:'center', gap:10, padding:'6px 0', cursor:'pointer', userSelect:'none' },
-  checkbox: { width:20, height:20, borderRadius:4, border:'2px solid #ddd', display:'flex', alignItems:'center', justifyContent:'center', fontSize:12, fontWeight:700, flexShrink:0 },
-  checkboxChecked: { background:'#1D9E75', border:'2px solid #1D9E75', color:'white' },
-  refundRow: { display:'flex', justifyContent:'space-between', fontSize:13, padding:'3px 0' },
-}
+              <div style={styles.refundRow}><span>Advance</span>

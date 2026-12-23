@@ -45,6 +45,21 @@ export default function InvoiceManager({ propertyId }) {
     setTenants(data || [])
   }
 
+  // Monthly meal plan price per tenant (0 if no plan)
+  async function loadFoodCharges(tenantIds) {
+    const map = {}
+    if (tenantIds.length === 0) return { map, error: null }
+    const { data, error } = await supabase
+      .from('tenant_food_subs')
+      .select('tenant_id, food_plans(monthly_price)')
+      .in('tenant_id', tenantIds)
+    if (error) return { map, error }
+    for (const s of data || []) {
+      map[s.tenant_id] = Number(s.food_plans?.monthly_price || 0)
+    }
+    return { map, error: null }
+  }
+
   // Charges saved for this month that are not yet linked to an invoice
   async function loadUnlinkedCharges(monthStr) {
     const { data } = await supabase
@@ -71,25 +86,35 @@ export default function InvoiceManager({ propertyId }) {
 
     const unlinked = await loadUnlinkedCharges(monthStr)
 
+    const { map: foodMap, error: foodErr } = await loadFoodCharges(tenants.map(t => t.id))
+    if (foodErr) {
+      setMsg('Could not read meal plans: ' + foodErr.message)
+      setBusy(false)
+      return
+    }
+
     let created = 0
     let skipped = 0
+    let withFood = 0
     for (const t of tenants) {
       if (alreadyBilled.has(t.id)) { skipped++; continue }
 
-      const baseRent = t.rooms?.base_rent || 0
+      const baseRent = Number(t.custom_rent ?? t.rooms?.base_rent ?? 0)
+      const foodCharges = foodMap[t.id] || 0
+      if (foodCharges > 0) withFood++
       const mine = unlinked.filter(c => c.tenant_id === t.id)
-      const chargeTotal = mine.reduce((s, c) => s + c.amount, 0)
+      const chargeTotal = mine.reduce((s, c) => s + Number(c.amount || 0), 0)
 
       const { data: inv, error } = await supabase.from('invoices').insert({
         tenant_id: t.id,
         property_id: propertyId,
         billing_month: monthStr,
         base_rent: baseRent,
-        food_charges: 0,
+        food_charges: foodCharges,
         electricity: 0,
         other_charges: chargeTotal,
         discount: 0,
-        total_amount: baseRent + chargeTotal,
+        total_amount: baseRent + foodCharges + chargeTotal,
         amount_paid: 0,
         status: 'pending',
         due_date: dueStr,
@@ -104,7 +129,10 @@ export default function InvoiceManager({ propertyId }) {
       created++
     }
 
-    setMsg(`✓ Generated ${created} invoice${created !== 1 ? 's' : ''}${skipped ? `, skipped ${skipped} already billed this month` : ''}`)
+    const parts = [`Generated ${created} invoice${created !== 1 ? 's' : ''}`]
+    if (withFood) parts.push(`${withFood} with meal charges`)
+    if (skipped) parts.push(`skipped ${skipped} already billed this month`)
+    setMsg('✓ ' + parts.join(', '))
     setBusy(false)
     loadInvoices()
   }
@@ -125,12 +153,12 @@ export default function InvoiceManager({ propertyId }) {
     for (const inv of monthInvoices || []) {
       const mine = unlinked.filter(c => c.tenant_id === inv.tenant_id)
       if (mine.length === 0) continue
-      const sum = mine.reduce((s, c) => s + c.amount, 0)
+      const sum = mine.reduce((s, c) => s + Number(c.amount || 0), 0)
       const newTotal = Number(inv.total_amount) + sum
       const paidSoFar = Number(inv.amount_paid || 0)
 
       const { error } = await supabase.from('invoices').update({
-        other_charges: (inv.other_charges || 0) + sum,
+        other_charges: Number(inv.other_charges || 0) + sum,
         total_amount: newTotal,
         status: paidSoFar >= newTotal ? 'paid' : 'pending',
       }).eq('id', inv.id)
@@ -231,6 +259,7 @@ export default function InvoiceManager({ propertyId }) {
                 <th style={styles.th}>Month</th>
                 <th style={styles.th}>Due</th>
                 <th style={{ ...styles.th, textAlign: 'right' }}>Rent</th>
+                <th style={{ ...styles.th, textAlign: 'right' }}>Food</th>
                 <th style={{ ...styles.th, textAlign: 'right' }}>Charges</th>
                 <th style={{ ...styles.th, textAlign: 'right' }}>Total</th>
                 <th style={{ ...styles.th, textAlign: 'right' }}>Paid</th>
@@ -250,6 +279,7 @@ export default function InvoiceManager({ propertyId }) {
                     <td style={styles.td}>{monthLabel(inv.billing_month)}</td>
                     <td style={styles.td}>{dateLabel(inv.due_date)}</td>
                     <td style={{ ...styles.td, textAlign: 'right' }}>{rupees(inv.base_rent)}</td>
+                    <td style={{ ...styles.td, textAlign: 'right' }}>{rupees(inv.food_charges)}</td>
                     <td style={{ ...styles.td, textAlign: 'right' }}>{rupees(inv.other_charges)}</td>
                     <td style={{ ...styles.td, textAlign: 'right', fontWeight: 600 }}>{rupees(inv.total_amount)}</td>
                     <td style={{ ...styles.td, textAlign: 'right' }}>{rupees(paid)}</td>
@@ -287,7 +317,7 @@ const styles = {
   summaryVal: { fontSize: 18, fontWeight: 700, color: '#111827' },
   muted: { color: '#6B7280', fontSize: 14 },
   tableWrap: { background: 'white', border: '1px solid #E5E7EB', borderRadius: 12, overflowX: 'auto' },
-  table: { width: '100%', borderCollapse: 'collapse', fontSize: 13, minWidth: 900 },
+  table: { width: '100%', borderCollapse: 'collapse', fontSize: 13, minWidth: 980 },
   th: { textAlign: 'left', padding: '10px 12px', background: '#F9FAFB', color: '#6B7280', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em', fontWeight: 600, borderBottom: '1px solid #E5E7EB', position: 'sticky', top: 0, whiteSpace: 'nowrap' },
   tr: { borderBottom: '1px solid #F3F4F6' },
   td: { padding: '10px 12px', color: '#111827', whiteSpace: 'nowrap' },

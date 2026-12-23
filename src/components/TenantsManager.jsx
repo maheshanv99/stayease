@@ -640,4 +640,73 @@ export default function TenantsManager({ propertyId, onTenantsChanged, pgName = 
             </div>
             <div style={{ background: refund>=0?'#EAF3DE':'#FCEBEB', borderRadius:10, padding:14, marginBottom:12 }}>
               <p style={{ fontSize:13, fontWeight:600, margin:'0 0 8px', color:refund>=0?'#27500A':'#791F1F' }}>💰 Refund calculation</p>
-              <div style={styles.refundRow}><span>Advance</span>
+              <div style={styles.refundRow}><span>Advance</span><span>₹{(vacateTenant.advance_amount||0).toLocaleString('en-IN')}</span></div>
+              {pendingRentTotal>0&&<div style={styles.refundRow}><span>Pending rent</span><span style={{color:'#D85A30'}}>− ₹{pendingRentTotal.toLocaleString('en-IN')}</span></div>}
+              {pendingChargesTotal>0&&<div style={styles.refundRow}><span>Pending charges</span><span style={{color:'#D85A30'}}>− ₹{pendingChargesTotal.toLocaleString('en-IN')}</span></div>}
+              {damageDeduction>0&&<div style={styles.refundRow}><span>Damage</span><span style={{color:'#D85A30'}}>− ₹{damageDeduction.toLocaleString('en-IN')}</span></div>}
+              <div style={{...styles.refundRow,fontWeight:700,fontSize:16,borderTop:'1px solid rgba(0,0,0,0.1)',paddingTop:8,marginTop:4}}>
+                <span>{refund>=0?'Refund':'Collect'}</span>
+                <span style={{color:refund>=0?'#27500A':'#791F1F'}}>₹{Math.abs(refund).toLocaleString('en-IN')}</span>
+              </div>
+            </div>
+            <div style={{ marginBottom: 8 }}>
+              <label style={styles.label}>Move-out date</label>
+              <input style={styles.input} type="date" value={moveOutDate} onChange={e=>setMoveOutDate(e.target.value)} />
+            </div>
+            <textarea style={{...styles.input,height:56,resize:'vertical',marginBottom:12}} placeholder="Handover notes..." value={vacateNotes} onChange={e=>setVacateNotes(e.target.value)} />
+            <div style={{ display:'flex', gap:8 }}>
+              <button onClick={()=>{setVacateTenant(null);setVacateData(null)}} style={styles.secondaryBtn}>Cancel</button>
+              <button onClick={confirmVacate} disabled={vacateSaving} style={{...styles.primaryBtn,background:'#D85A30',flex:2}}>
+                {vacateSaving?'Processing...':`Confirm · ${refund>=0?'Refund':'Collect'} ₹${Math.abs(refund).toLocaleString('en-IN')}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+const styles = {
+  headerRow: { display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:10 },
+  sectionTitle: { fontSize:16, fontWeight:600, margin:0 },
+  primaryBtnSmall: { padding:'7px 14px', fontSize:13, fontWeight:500, borderRadius:8, border:'none', background:'#1D9E75', color:'white', cursor:'pointer' },
+  tenantList: { background:'white', borderRadius:10, overflow:'hidden' },
+  tenantRow: { display:'flex', alignItems:'center', gap:12, padding:'12px 16px', borderBottom:'1px solid #f0f0f0' },
+  avatar: { width:36, height:36, borderRadius:'50%', background:'#E1F5EE', color:'#0F6E56', display:'flex', alignItems:'center', justifyContent:'center', fontSize:13, fontWeight:600, flexShrink:0 },
+  tenantName: { margin:0, fontSize:14, fontWeight:500 },
+  tenantSub: { margin:'2px 0 0', fontSize:12, color:'#666' },
+  advanceBadge: { color:'#185FA5', fontWeight:500 },
+  customBadge: { color:'#854F0B', fontWeight:500 },
+  inviteBtn: { fontSize:12, padding:'5px 10px', borderRadius:6, border:'1px solid #1D9E75', background:'#E1F5EE', color:'#0F6E56', cursor:'pointer', whiteSpace:'nowrap' },
+  linkedBadge: { fontSize:12, padding:'5px 10px', color:'#27500A', fontWeight:500, whiteSpace:'nowrap' },
+  editBtn: { fontSize:12, padding:'5px 10px', borderRadius:6, border:'1px solid #ddd', background:'white', cursor:'pointer', whiteSpace:'nowrap' },
+  vacateBtn: { fontSize:12, padding:'5px 10px', borderRadius:6, border:'1px solid #ddd', background:'white', cursor:'pointer', color:'#993C1D' },
+  overlay: { position:'fixed', inset:0, background:'rgba(0,0,0,0.5)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:100, padding:'20px 0', overflowY:'auto' },
+  modal: { background:'white', borderRadius:12, padding:24, width:400, maxHeight:'90vh', overflowY:'auto' },
+  label: { fontSize:12, color:'#666', display:'block', marginBottom:4 },
+  hint: { fontSize:11, color:'#999', margin:'3px 0 0' },
+  input: { padding:'9px 12px', fontSize:14, borderRadius:8, border:'1px solid #ddd', width:'100%', boxSizing:'border-box' },
+  hintOk: { fontSize:11, color:'#1D9E75', fontWeight:500, margin:'3px 0 0' },
+  unconfirmed: { color:'#854F0B', fontWeight:500 },
+  credBox: { background:'#F1EFE8', borderRadius:10, padding:'14px 16px', marginBottom:16 },
+  credTitle: { fontSize:12, fontWeight:600, color:'#666', margin:'0 0 10px', textTransform:'uppercase' },
+  credRow: { display:'flex', justifyContent:'space-between', alignItems:'center', padding:'6px 0', borderBottom:'1px solid #ddd' },
+  credLabel: { fontSize:13, color:'#666' },
+  credVal: { fontSize:14, fontWeight:500 },
+  advanceSection: { background:'#F1EFE8', borderRadius:10, padding:'12px 14px', display:'flex', flexDirection:'column', gap:8 },
+  advanceSectionTitle: { margin:'0 0 4px', fontSize:13, fontWeight:600 },
+  mealBtn: { flex:1, padding:'9px 6px', fontSize:12, borderRadius:8, border:'1px solid #ddd', background:'white', cursor:'pointer', color:'#444' },
+  mealBtnActive: { background:'#E1F5EE', borderColor:'#1D9E75', color:'#0F6E56', fontWeight:500 },
+  primaryBtn: { padding:'10px 18px', fontSize:14, fontWeight:500, borderRadius:8, border:'none', background:'#1D9E75', color:'white', cursor:'pointer', flex:1 },
+  secondaryBtn: { padding:'10px 18px', fontSize:14, borderRadius:8, border:'1px solid #ddd', background:'white', cursor:'pointer', flex:1 },
+  checkSection: { marginBottom:14 },
+  checkSectionTitle: { fontSize:13, fontWeight:600, margin:'0 0 8px' },
+  allClearText: { fontSize:13, color:'#27500A', margin:0 },
+  issueRow: { display:'flex', justifyContent:'space-between', alignItems:'center', padding:'5px 0', borderBottom:'1px solid #f0f0f0' },
+  issueBadge: { fontSize:11, padding:'2px 8px', borderRadius:99, background:'#FCEBEB', color:'#791F1F', fontWeight:500 },
+  checkRow: { display:'flex', alignItems:'center', gap:10, padding:'6px 0', cursor:'pointer', userSelect:'none' },
+  checkbox: { width:20, height:20, borderRadius:4, border:'2px solid #ddd', display:'flex', alignItems:'center', justifyContent:'center', fontSize:12, fontWeight:700, flexShrink:0 },
+  checkboxChecked: { background:'#1D9E75', border:'2px solid #1D9E75', color:'white' },
+  refundRow: { display:'flex', justifyContent:'space-between', fontSize:13, padding:'3px 0' },
+}

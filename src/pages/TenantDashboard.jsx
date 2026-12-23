@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import ChangePassword from '../components/ChangePassword'
@@ -9,6 +9,21 @@ const TABS = [
   { key: 'invoices',    label: '🧾 Invoices' },
   { key: 'maintenance', label: '🔧 Maintenance requests' },
   { key: 'profile',     label: '👤 Profile' },
+]
+
+const INVOICE_FILTERS = [
+  { key: 'all',     label: 'All' },
+  { key: 'unpaid',  label: 'Unpaid' },
+  { key: 'overdue', label: 'Overdue' },
+  { key: 'paid',    label: 'Paid' },
+]
+
+const REQUEST_FILTERS = [
+  { key: 'all',         label: 'All' },
+  { key: 'open',        label: 'Open' },
+  { key: 'in_progress', label: 'In progress' },
+  { key: 'resolved',    label: 'Resolved' },
+  { key: 'closed',      label: 'Closed' },
 ]
 
 const REQUEST_COLORS = {
@@ -46,6 +61,48 @@ function effectiveStatus(inv) {
   return 'pending'
 }
 
+function matchesInvoiceFilter(inv, filter) {
+  if (filter === 'all') return true
+  if (filter === 'unpaid') return balanceOf(inv) > 0 && inv.status !== 'waived'
+  if (filter === 'overdue') return effectiveStatus(inv) === 'overdue'
+  if (filter === 'paid') return balanceOf(inv) <= 0 || inv.status === 'waived'
+  return true
+}
+
+function InvoiceRow({ inv, tenant, onSuccess }) {
+  const status = effectiveStatus(inv)
+  const bal = balanceOf(inv)
+  const paid = Number(inv.amount_paid || 0)
+  const sc = INVOICE_COLORS[status] || INVOICE_COLORS.pending
+  const late = status === 'overdue' ? daysLate(inv.due_date) : 0
+  const label = { paid: 'Paid', overdue: 'Overdue', waived: 'Waived', pending: 'Pending' }[status]
+
+  return (
+    <div style={styles.invoiceRow}>
+      <div style={styles.invoiceTop}>
+        <div style={{ flex: 1 }}>
+          <p style={styles.invoiceName}>{fmtMonth(inv.billing_month)}</p>
+          <p style={styles.invoiceSub}>
+            Due {fmtDate(inv.due_date)}
+            {late > 0 && <span style={{ color: '#791F1F', fontWeight: 600 }}> · {late} day{late !== 1 ? 's' : ''} late</span>}
+            {inv.paid_at ? ` · Paid ${fmtDate(inv.paid_at)}` : ''}
+          </p>
+          {paid > 0 && bal > 0 && (
+            <p style={styles.invoiceSub}>Paid {rupees(paid)} of {rupees(inv.total_amount)} · Balance {rupees(bal)}</p>
+          )}
+        </div>
+        <span style={{ ...styles.statusBadge, background: sc.bg, color: sc.color }}>{label}</span>
+        <span style={styles.invoiceAmount}>{rupees(inv.total_amount)}</span>
+      </div>
+      {bal > 0 && (
+        <div style={{ marginTop: 8 }}>
+          <RazorpayPayment invoice={inv} tenant={tenant} onSuccess={onSuccess} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function TenantDashboard() {
   const { profile, signOut } = useAuth()
   const [tenant, setTenant]       = useState(null)
@@ -55,6 +112,10 @@ export default function TenantDashboard() {
   const [loading, setLoading]     = useState(true)
   const [activeTab, setActiveTab] = useState('home')
   const [notLinked, setNotLinked] = useState(false)
+
+  const [invFilter, setInvFilter] = useState('all')
+  const [invYear, setInvYear]     = useState('all')
+  const [reqFilter, setReqFilter] = useState('all')
 
   const [showChangePassword, setShowChangePassword] = useState(false)
   const [categories, setCategories] = useState([])
@@ -119,15 +180,38 @@ export default function TenantDashboard() {
 
   const latestInvoice = invoices[0]
 
-  // Unpaid invoices, oldest first (this is the order they should be paid in)
   const unpaidInvoices = invoices
     .filter(i => balanceOf(i) > 0 && i.status !== 'waived')
     .sort((a, b) => a.billing_month.localeCompare(b.billing_month))
-  const paidInvoices = invoices.filter(i => balanceOf(i) <= 0 || i.status === 'waived')
-
   const totalDue = unpaidInvoices.reduce((s, i) => s + balanceOf(i), 0)
   const overdueCount = unpaidInvoices.filter(i => effectiveStatus(i) === 'overdue').length
-  const oldestDue = unpaidInvoices[0]
+
+  const invoiceYears = useMemo(() => {
+    const ys = new Set(invoices.map(i => i.billing_month.slice(0, 4)))
+    return [...ys].sort((a, b) => b.localeCompare(a))
+  }, [invoices])
+
+  // Filtered list: unpaid oldest first (pay order), then the rest newest first
+  const visibleInvoices = useMemo(() => {
+    const list = invoices.filter(i =>
+      matchesInvoiceFilter(i, invFilter) && (invYear === 'all' || i.billing_month.startsWith(invYear))
+    )
+    const unpaid = list.filter(i => balanceOf(i) > 0 && i.status !== 'waived')
+      .sort((a, b) => a.billing_month.localeCompare(b.billing_month))
+    const rest = list.filter(i => !(balanceOf(i) > 0 && i.status !== 'waived'))
+      .sort((a, b) => b.billing_month.localeCompare(a.billing_month))
+    return [...unpaid, ...rest]
+  }, [invoices, invFilter, invYear])
+
+  const visibleDue = visibleInvoices.reduce((s, i) => s + balanceOf(i), 0)
+
+  const visibleRequests = requests.filter(r => reqFilter === 'all' || r.status === reqFilter)
+
+  function openUnpaid() {
+    setInvFilter('unpaid')
+    setInvYear('all')
+    setActiveTab('invoices')
+  }
 
   if (loading) return (
     <div style={styles.page}>
@@ -153,41 +237,6 @@ export default function TenantDashboard() {
       </div>
     </div>
   )
-
-  function InvoiceRow({ inv }) {
-    const status = effectiveStatus(inv)
-    const bal = balanceOf(inv)
-    const paid = Number(inv.amount_paid || 0)
-    const sc = INVOICE_COLORS[status] || INVOICE_COLORS.pending
-    const late = status === 'overdue' ? daysLate(inv.due_date) : 0
-
-    return (
-      <div style={styles.invoiceRow}>
-        <div style={styles.invoiceTop}>
-          <div style={{ flex: 1 }}>
-            <p style={styles.invoiceName}>{fmtMonth(inv.billing_month)}</p>
-            <p style={styles.invoiceSub}>
-              Due {fmtDate(inv.due_date)}
-              {late > 0 && <span style={{ color: '#791F1F', fontWeight: 600 }}> · {late} day{late !== 1 ? 's' : ''} late</span>}
-              {inv.paid_at ? ` · Paid ${fmtDate(inv.paid_at)}` : ''}
-            </p>
-            {paid > 0 && bal > 0 && (
-              <p style={styles.invoiceSub}>Paid {rupees(paid)} of {rupees(inv.total_amount)} · Balance {rupees(bal)}</p>
-            )}
-          </div>
-          <span style={{ ...styles.statusBadge, background: sc.bg, color: sc.color }}>
-            {status === 'paid' ? 'Paid' : status === 'overdue' ? 'Overdue' : status === 'waived' ? 'Waived' : 'Pending'}
-          </span>
-          <span style={styles.invoiceAmount}>{rupees(inv.total_amount)}</span>
-        </div>
-        {bal > 0 && (
-          <div style={{ marginTop: 8 }}>
-            <RazorpayPayment invoice={inv} tenant={tenant} onSuccess={loadAll} />
-          </div>
-        )}
-      </div>
-    )
-  }
 
   return (
     <div style={styles.page}>
@@ -215,14 +264,12 @@ export default function TenantDashboard() {
         {/* ── HOME ── */}
         {activeTab === 'home' && (
           <>
-            {/* Room info card */}
             <div style={styles.roomCard}>
               <p style={styles.roomCardLabel}>Room {tenant?.rooms?.room_number} · Bed {tenant?.bed_number} · {tenant?.rooms?.sharing_type}</p>
               <p style={styles.roomCardRent}>{rupees(tenant?.rooms?.base_rent)}<span style={{ fontSize: 14, fontWeight: 400 }}>/month</span></p>
               <p style={styles.roomCardAddress}>{tenant?.pg_properties?.address}</p>
             </div>
 
-            {/* Dues */}
             {totalDue > 0 && (
               <div style={styles.dueCard}>
                 <div style={{ flex: 1 }}>
@@ -230,17 +277,11 @@ export default function TenantDashboard() {
                     {overdueCount > 0 ? `${overdueCount} overdue · ` : ''}Total dues pending
                   </p>
                   <p style={styles.dueAmount}>{rupees(totalDue)}</p>
-                  {oldestDue && (
-                    <div style={{ marginTop: 10 }}>
-                      <RazorpayPayment invoice={oldestDue} tenant={tenant} onSuccess={loadAll} />
-                    </div>
-                  )}
                 </div>
-                <button style={styles.payBtn} onClick={() => setActiveTab('invoices')}>View invoices →</button>
+                <button style={styles.payBtn} onClick={openUnpaid}>View unpaid →</button>
               </div>
             )}
 
-            {/* Latest invoice breakdown */}
             {latestInvoice && (
               <div style={styles.card}>
                 <p style={styles.cardTitle}>
@@ -282,7 +323,6 @@ export default function TenantDashboard() {
               </div>
             )}
 
-            {/* Recent extra charges */}
             {extraCharges.length > 0 && (
               <div style={styles.card}>
                 <p style={styles.cardTitle}>Recent extra charges</p>
@@ -295,7 +335,6 @@ export default function TenantDashboard() {
               </div>
             )}
 
-            {/* Open maintenance */}
             {requests.filter(r => r.status === 'open' || r.status === 'in_progress').length > 0 && (
               <div style={styles.card}>
                 <p style={styles.cardTitle}>Open maintenance requests</p>
@@ -321,18 +360,37 @@ export default function TenantDashboard() {
               </div>
             ) : (
               <>
-                {unpaidInvoices.length > 0 && (
-                  <div style={styles.card}>
-                    <p style={styles.cardTitle}>To pay</p>
-                    {unpaidInvoices.map(inv => <InvoiceRow key={inv.id} inv={inv} />)}
+                <div style={styles.filterBar}>
+                  <div style={styles.chipRow}>
+                    {INVOICE_FILTERS.map(f => (
+                      <button key={f.key} onClick={() => setInvFilter(f.key)}
+                        style={{ ...styles.chip, ...(invFilter === f.key ? styles.chipActive : {}) }}>
+                        {f.label}
+                      </button>
+                    ))}
                   </div>
-                )}
-                {paidInvoices.length > 0 && (
-                  <div style={styles.card}>
-                    <p style={styles.cardTitle}>Paid</p>
-                    {paidInvoices.map(inv => <InvoiceRow key={inv.id} inv={inv} />)}
-                  </div>
-                )}
+                  {invoiceYears.length > 1 && (
+                    <select value={invYear} onChange={e => setInvYear(e.target.value)} style={styles.select}>
+                      <option value="all">All years</option>
+                      {invoiceYears.map(y => <option key={y} value={y}>{y}</option>)}
+                    </select>
+                  )}
+                </div>
+
+                <div style={styles.summaryLine}>
+                  <span>{visibleInvoices.length} invoice{visibleInvoices.length !== 1 ? 's' : ''}</span>
+                  <span>Balance due: <strong>{rupees(visibleDue)}</strong></span>
+                </div>
+
+                <div style={styles.card}>
+                  {visibleInvoices.length === 0 ? (
+                    <p style={styles.empty}>No invoices match this filter.</p>
+                  ) : (
+                    visibleInvoices.map(inv => (
+                      <InvoiceRow key={inv.id} inv={inv} tenant={tenant} onSuccess={loadAll} />
+                    ))
+                  )}
+                </div>
               </>
             )}
           </>
@@ -348,8 +406,22 @@ export default function TenantDashboard() {
 
             {mMsg && <div style={styles.msgBar}>{mMsg}</div>}
 
+            {requests.length > 0 && (
+              <div style={{ ...styles.filterBar, marginBottom: 12 }}>
+                <div style={styles.chipRow}>
+                  {REQUEST_FILTERS.map(f => (
+                    <button key={f.key} onClick={() => setReqFilter(f.key)}
+                      style={{ ...styles.chip, ...(reqFilter === f.key ? styles.chipActive : {}) }}>
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {requests.length === 0 ? <p style={styles.empty}>No maintenance requests yet.</p> :
-              requests.map(r => {
+              visibleRequests.length === 0 ? <p style={styles.empty}>No requests match this filter.</p> :
+              visibleRequests.map(r => {
                 const sc = REQUEST_COLORS[r.status] || REQUEST_COLORS.open
                 return (
                   <div key={r.id} style={styles.card}>
@@ -375,7 +447,6 @@ export default function TenantDashboard() {
               })
             }
 
-            {/* Raise request modal */}
             {showRaise && (
               <div style={styles.overlay} onClick={() => setShowRaise(false)}>
                 <div style={styles.modal} onClick={e => e.stopPropagation()}>
@@ -463,6 +534,12 @@ const styles = {
   card: { background: 'white', borderRadius: 12, padding: '14px 16px', marginBottom: 12 },
   cardTitle: { fontSize: 13, fontWeight: 600, margin: '0 0 10px', color: '#444', display: 'flex', alignItems: 'center', gap: 8 },
   breakdownRow: { display: 'flex', justifyContent: 'space-between', fontSize: 13, padding: '6px 0', borderBottom: '1px solid #f5f5f5' },
+  filterBar: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' },
+  chipRow: { display: 'flex', gap: 6, flexWrap: 'wrap' },
+  chip: { padding: '6px 12px', fontSize: 12, borderRadius: 999, border: '1px solid #ddd', background: 'white', cursor: 'pointer', color: '#555' },
+  chipActive: { background: '#1D9E75', borderColor: '#1D9E75', color: 'white', fontWeight: 500 },
+  select: { padding: '6px 10px', fontSize: 12, borderRadius: 8, border: '1px solid #ddd', background: 'white' },
+  summaryLine: { display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#666', margin: '0 2px 8px' },
   invoiceRow: { borderBottom: '1px solid #f5f5f5', padding: '12px 0' },
   invoiceTop: { display: 'flex', alignItems: 'center', gap: 10 },
   invoiceName: { margin: 0, fontSize: 14, fontWeight: 500 },
